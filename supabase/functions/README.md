@@ -1,9 +1,7 @@
 # Supabase Edge Functions
 
-Vacío en la Fase 1 a propósito. En la Fase 2 aquí vivirá `assistant/`:
+Todavía no se despliega ninguna función. `_shared/http.ts` fija el patrón de seguridad que usarán
+(POST con tamaño máximo, JWT obligatorio, rate limit persistente en Postgres, errores sin datos privados).
 
-- Recibe el mensaje del usuario autenticado (JWT de Supabase).
-- Elige el modelo según la complejidad (`KAIROS_MODEL_FAST` / `BALANCED` / `ADVANCED`).
-- Ejecuta herramientas tipadas (ver `docs/AI_TOOLS.md`) contra la base de datos con validación Zod.
-- Registra tokens y coste en `ai_usage` y las acciones en `assistant_actions`.
-- La clave `ANTHROPIC_API_KEY` se guarda con `supabase secrets set`, nunca en el cliente.
+Fase 2: `assistant/` (ver `docs/AI_TOOLS.md`). La clave del proveedor de IA se guarda con
+`supabase secrets set`, nunca en el cliente ni en el repositorio.

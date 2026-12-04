@@ -6,7 +6,6 @@ import timeGridPlugin from '@fullcalendar/timegrid';
 import dayGridPlugin from '@fullcalendar/daygrid';
 import listPlugin from '@fullcalendar/list';
 import interactionPlugin, { type DateClickArg, type EventResizeDoneArg } from '@fullcalendar/interaction';
-import rrulePlugin from '@fullcalendar/rrule';
 import esLocale from '@fullcalendar/core/locales/es';
 import type {
   DateSelectArg,
@@ -19,19 +18,28 @@ import { CalendarSearch, ChevronLeft, ChevronRight, Clock4, Plus, Search, X } fr
 import { Button } from '@/components/ui/Button';
 import { Chip, ErrorState, Skeleton } from '@/components/ui/misc';
 import { Modal } from '@/components/ui/Modal';
-import { useCategories, useEventMutations, useEvents, useProfile, useUpdateProfile } from '@/hooks/useData';
+import {
+  useCategories,
+  useEventMutations,
+  useEventsInRange,
+  useProfileTz,
+  useUpdateProfile,
+} from '@/hooks/useData';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useNow } from '@/hooks/useNow';
 import { useUi } from '@/stores/uiStore';
-import type { CalendarEvent, Category } from '@/types/domain';
-import { PALETTE, defaultProfile } from '@/lib/constants';
-import { toFullCalendarRrule } from '@/lib/time/recurrence';
-import { addLocalDays, startOfLocalDay, toDateKey, toLocalIsoNoZone } from '@/lib/time/dateKeys';
-import { findConflicts } from '@/lib/time/conflicts';
-import { freeSlotsForDay } from '@/lib/time/agenda';
-import { fmtDayLong, fmtTime, capitalize } from '@/lib/time/format';
-import { formatMinutes } from '@/lib/time/duration';
+import type { CalendarEvent, Category } from '@shared/types';
+import { PALETTE } from '@shared/constants';
+import { occurrencesBetween } from '@shared/time/recurrence';
+import { addDaysToKey, allDayKeyToIso, diffDaysBetweenKeys, allDayIsoToKey } from '@shared/time/dateKeys';
+import { dateKeyInZone, instantAt } from '@shared/time/zoned';
+import { findConflicts } from '@shared/time/conflicts';
+import { freeSlotsForDay, queryRangeForDays } from '@shared/time/agenda';
+import { fmtKeyLong, fmtTime, capitalize } from '@/lib/time/format';
+import { formatMinutes } from '@shared/time/duration';
+import { onTabsKeyDown } from '@/lib/utils/a11y';
 import { cn, tint } from '@/lib/utils/cn';
+import { fcDateToKey, fromFcDate, toFcWall } from './fcTime';
 import './calendar.css';
 
 type ViewId = 'timeGridDay' | 'timeGrid3Day' | 'timeGridWeek' | 'dayGridMonth' | 'listWeek';
@@ -43,34 +51,34 @@ const VIEWS: Array<{ id: ViewId; label: string; short: string }> = [
   { id: 'dayGridMonth', label: 'Mes', short: 'M' },
   { id: 'listWeek', label: 'Agenda', short: 'A' },
 ];
+const VIEW_IDS = VIEWS.map((v) => v.id);
 
-function toFc(e: CalendarEvent, cat: Category | undefined, isNew: boolean): FcEventInput {
+/** Expande un evento en las ocurrencias visibles, ya convertidas a hora de reloj del perfil. */
+function toFcEvents(e: CalendarEvent, cat: Category | undefined, from: Date, to: Date, tz: string, isNew: boolean): FcEventInput[] {
   const color = e.color ?? cat?.color ?? PALETTE.lavender;
-  const base: FcEventInput = {
-    id: e.id,
+  const recurring = !!e.recurrenceRule;
+  const classNames = [
+    e.flexibility === 'flexible' ? 'ev-flexible' : '',
+    e.status === 'tentative' ? 'ev-tentative' : '',
+    isNew ? 'ev-new' : '',
+  ].filter(Boolean);
+  const spanDays = e.allDay ? Math.max(1, diffDaysBetweenKeys(allDayIsoToKey(e.start), allDayIsoToKey(e.end))) : 0;
+
+  return occurrencesBetween(e, from, to, tz).map((o) => ({
+    id: recurring ? `${e.id}::${o.start.toISOString()}` : e.id,
+    groupId: e.id,
     title: e.title,
     allDay: e.allDay,
+    start: e.allDay ? o.dateKey : toFcWall(o.start, tz),
+    end: e.allDay ? addDaysToKey(o.dateKey, spanDays) : toFcWall(o.end, tz),
     backgroundColor: tint(color, 24),
     borderColor: color,
     textColor: 'var(--app-fg)',
-    classNames: [
-      e.flexibility === 'flexible' ? 'ev-flexible' : '',
-      e.status === 'tentative' ? 'ev-tentative' : '',
-      isNew ? 'ev-new' : '',
-    ].filter(Boolean),
-  };
-  if (e.recurrenceRule) {
-    const start = new Date(e.start);
-    const duration = new Date(e.end).getTime() - start.getTime();
-    return {
-      ...base,
-      rrule: toFullCalendarRrule(e.recurrenceRule, toLocalIsoNoZone(start), e.recurrenceUntil),
-      duration,
-      // Las series se editan desde el diálogo para no romper la recurrencia al arrastrar.
-      editable: false,
-    };
-  }
-  return { ...base, start: e.start, end: e.end };
+    classNames,
+    // Las series se editan desde el diálogo para no romper la recurrencia al arrastrar.
+    editable: !recurring,
+    extendedProps: { eventId: e.id },
+  }));
 }
 
 export default function CalendarPage() {
@@ -82,29 +90,36 @@ export default function CalendarPage() {
   const [params] = useSearchParams();
   const now = useNow(60_000);
 
-  const { data: events = [], isLoading, error, refetch } = useEvents();
+  const { profile, tz } = useProfileTz();
+  const todayKey = dateKeyInZone(now, tz);
   const { data: categories = [] } = useCategories();
-  const { data: profile = defaultProfile() } = useProfile();
   const updateProfile = useUpdateProfile();
   const { update } = useEventMutations();
   const openEvent = useUi((s) => s.openEvent);
   const toast = useUi((s) => s.toast);
+  const recentEventIds = useUi((s) => s.recentEventIds);
 
   const [title, setTitle] = useState('');
   const [view, setView] = useState<ViewId>(isDesktop ? 'timeGridWeek' : 'timeGrid3Day');
-  const [rangeStart, setRangeStart] = useState<Date>(() => startOfLocalDay(new Date()));
+  const [visible, setVisible] = useState(() => {
+    const start = params.get('date') ?? todayKey;
+    return { startKey: start, endKey: addDaysToKey(start, 7) };
+  });
   const [query, setQuery] = useState('');
   const [hiddenCats, setHiddenCats] = useState<Set<string>>(new Set());
   const [slotsOpen, setSlotsOpen] = useState(false);
-  const seenIds = useRef<Set<string> | null>(null);
+
+  // Solo se piden los eventos del intervalo visible (± 1 día de margen por zonas horarias).
+  const range = useMemo(() => queryRangeForDays(visible.startKey, visible.endKey, tz, 1), [visible, tz]);
+  const { data: events = [], isLoading, isFetching, error, refetch } = useEventsInRange(range.from, range.to);
 
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
   const fcEvents = useMemo(() => {
-    // Marca como "nuevos" los eventos que no estaban en el render anterior (animación de entrada).
-    const prev = seenIds.current;
+    const from = new Date(range.from);
+    const to = new Date(range.to);
     const q = query.trim().toLowerCase();
-    const list = events
+    return events
       .filter((e) => e.status !== 'cancelled')
       .filter((e) => !(e.categoryId && hiddenCats.has(e.categoryId)))
       .filter(
@@ -114,18 +129,18 @@ export default function CalendarPage() {
           (e.description ?? '').toLowerCase().includes(q) ||
           (e.location ?? '').toLowerCase().includes(q),
       )
-      .map((e) => toFc(e, e.categoryId ? catById.get(e.categoryId) : undefined, !!prev && !prev.has(e.id)));
-    seenIds.current = new Set(events.map((e) => e.id));
-    return list;
-  }, [events, catById, hiddenCats, query]);
+      .flatMap((e) =>
+        toFcEvents(e, e.categoryId ? catById.get(e.categoryId) : undefined, from, to, tz, e.id in recentEventIds),
+      );
+  }, [events, catById, hiddenCats, query, range, tz, recentEventIds]);
 
   const api = () => calRef.current?.getApi();
 
   const onDatesSet = useCallback(
     (arg: DatesSetArg) => {
       setTitle(capitalize(arg.view.title));
-      setRangeStart(arg.view.currentStart);
       setView(arg.view.type as ViewId);
+      setVisible({ startKey: fcDateToKey(arg.view.activeStart), endKey: fcDateToKey(arg.view.activeEnd) });
       if (!reduceMotion && shellRef.current) {
         void animate(shellRef.current, { opacity: [0.55, 1], y: [6, 0] }, { duration: 0.28, ease: [0.22, 1, 0.36, 1] });
       }
@@ -135,54 +150,70 @@ export default function CalendarPage() {
 
   async function persistMove(arg: EventDropArg | EventResizeDoneArg) {
     const ev = arg.event;
+    const eventId = (ev.extendedProps.eventId as string | undefined) ?? ev.id;
     if (!ev.start) return arg.revert();
-    const start = ev.start;
-    const end = ev.end ?? (ev.allDay ? addLocalDays(start, 1) : new Date(start.getTime() + 60 * 60000));
-    const original = events.find((e) => e.id === ev.id);
+    let patch: Pick<CalendarEvent, 'start' | 'end' | 'allDay'> & { timezone?: string };
+    let start: Date;
+    let end: Date;
+    if (ev.allDay) {
+      const sk = fcDateToKey(ev.start);
+      const ek = ev.end ? fcDateToKey(ev.end) : addDaysToKey(sk, 1);
+      patch = { start: allDayKeyToIso(sk), end: allDayKeyToIso(ek), allDay: true };
+      start = new Date(patch.start);
+      end = new Date(patch.end);
+    } else {
+      start = fromFcDate(ev.start, tz);
+      end = ev.end ? fromFcDate(ev.end, tz) : new Date(start.getTime() + 60 * 60000);
+      patch = { start: start.toISOString(), end: end.toISOString(), allDay: false, timezone: tz };
+    }
     try {
-      await update.mutateAsync({
-        id: ev.id,
-        patch: { start: start.toISOString(), end: end.toISOString(), allDay: ev.allDay },
-      });
-      if (original) {
-        const clashes = findConflicts({ id: ev.id, start, end, allDay: ev.allDay }, events);
-        if (clashes.length) toast(`Ahora se solapa con «${clashes[0]?.title}»`, 'warning');
-      }
+      await update.mutateAsync({ id: eventId, patch });
+      const clashes = findConflicts({ id: eventId, start, end, allDay: ev.allDay }, events, tz);
+      if (clashes.length) toast(`Ahora se solapa con «${clashes[0]?.title}»`, 'warning');
     } catch {
       arg.revert();
     }
   }
 
+  function draftFromFc(start: Date, end: Date, allDay: boolean) {
+    return allDay
+      ? { allDay: true, start: allDayKeyToIso(fcDateToKey(start)), end: allDayKeyToIso(fcDateToKey(end)) }
+      : { allDay: false, start: fromFcDate(start, tz).toISOString(), end: fromFcDate(end, tz).toISOString() };
+  }
+
   function onSelect(arg: DateSelectArg) {
-    openEvent({ draft: { start: arg.start.toISOString(), end: arg.end.toISOString(), allDay: arg.allDay } });
+    openEvent({ draft: draftFromFc(arg.start, arg.end, arg.allDay) });
     api()?.unselect();
   }
 
   function onDateClick(arg: DateClickArg) {
     // En pantallas táctiles, un toque crea el evento (el ratón ya usa la selección).
     if (!isCoarse) return;
-    const end = arg.allDay ? addLocalDays(arg.date, 1) : new Date(arg.date.getTime() + profile.slotMinutes * 2 * 60000);
-    openEvent({ draft: { start: arg.date.toISOString(), end: end.toISOString(), allDay: arg.allDay } });
+    const end = arg.allDay
+      ? new Date(arg.date.getTime() + 86_400_000)
+      : new Date(arg.date.getTime() + profile.slotMinutes * 2 * 60000);
+    openEvent({ draft: draftFromFc(arg.date, end, arg.allDay) });
   }
 
   function onEventClick(arg: EventClickArg) {
-    const ev = events.find((e) => e.id === arg.event.id);
+    const eventId = (arg.event.extendedProps.eventId as string | undefined) ?? arg.event.id;
+    const ev = events.find((e) => e.id === eventId);
     if (ev) openEvent({ event: ev });
   }
 
-  // Día de referencia para los huecos libres.
-  const slotDay = useMemo(() => {
-    if (view === 'timeGridDay') return rangeStart;
-    const today = startOfLocalDay(now);
-    const span = view === 'dayGridMonth' ? 31 : view === 'timeGrid3Day' ? 3 : 7;
-    return today >= rangeStart && today < addLocalDays(rangeStart, span) ? today : rangeStart;
-  }, [view, rangeStart, now]);
+  // Día de referencia para los huecos libres: hoy si está a la vista; si no, el primer día visible.
+  const slotDay = view === 'timeGridDay' || todayKey < visible.startKey || todayKey >= visible.endKey ? visible.startKey : todayKey;
+  const freeSlots = useMemo(() => freeSlotsForDay(events, slotDay, profile, tz, now), [events, slotDay, profile, tz, now]);
 
-  const freeSlots = useMemo(() => freeSlotsForDay(events, slotDay, profile, now), [events, slotDay, profile, now]);
+  function createInView() {
+    if (slotDay === todayKey) return openEvent();
+    const start = instantAt(slotDay, profile.wakeTime, tz);
+    openEvent({ draft: { start: start.toISOString(), end: new Date(start.getTime() + 3_600_000).toISOString() } });
+  }
 
   const slotsList = (
     <div>
-      <p className="mb-3 text-sm font-semibold">{capitalize(fmtDayLong(slotDay))}</p>
+      <p className="mb-3 text-sm font-semibold">{capitalize(fmtKeyLong(slotDay))}</p>
       {freeSlots.length === 0 ? (
         <p className="text-sm text-muted">No quedan huecos de 30 min o más entre {profile.wakeTime} y {profile.sleepTime}.</p>
       ) : (
@@ -198,14 +229,14 @@ export default function CalendarPage() {
                     const end = new Date(s.start.getTime() + Math.min(mins, 60) * 60000);
                     openEvent({ draft: { start: s.start.toISOString(), end: end.toISOString() } });
                   }}
-                  className="group flex w-full items-center justify-between rounded-xl border border-dashed border-mint-500/50 bg-mint-100/50 px-3 py-2.5 text-left text-sm transition-colors hover:bg-mint-100 dark:bg-mint-700/10 dark:hover:bg-mint-700/20"
+                  className="group flex min-h-11 w-full items-center justify-between rounded-xl border border-dashed border-mint-500/50 bg-mint-100/50 px-3 py-2.5 text-left text-sm transition-colors hover:bg-mint-100 dark:bg-mint-700/10 dark:hover:bg-mint-700/20"
                 >
                   <span className="font-semibold">
-                    {fmtTime(s.start)} – {fmtTime(s.end)}
+                    {fmtTime(s.start, tz)} – {fmtTime(s.end, tz)}
                   </span>
                   <span className="flex items-center gap-1 text-xs text-muted">
                     {formatMinutes(mins)}
-                    <Plus className="size-3.5 opacity-0 transition-opacity group-hover:opacity-100" aria-hidden />
+                    <Plus className="size-3.5 opacity-60 transition-opacity group-hover:opacity-100" aria-hidden />
                   </span>
                 </button>
               </li>
@@ -213,7 +244,9 @@ export default function CalendarPage() {
           })}
         </ul>
       )}
-      <p className="mt-3 text-xs text-muted">Calculado localmente con tu horario de {profile.wakeTime} a {profile.sleepTime}.</p>
+      <p className="mt-3 text-xs text-muted">
+        Calculado en tu dispositivo con tu horario ({profile.wakeTime}–{profile.sleepTime}, {tz}).
+      </p>
     </div>
   );
 
@@ -221,14 +254,15 @@ export default function CalendarPage() {
     <div className="flex h-[calc(100dvh-5.5rem-env(safe-area-inset-bottom))] flex-col px-3 pt-4 sm:px-6 lg:h-dvh lg:py-6">
       {/* Cabecera */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div className="mr-auto flex items-center gap-1">
+        <div className="mr-auto flex min-w-0 items-center gap-1">
           <Button variant="ghost" size="icon" aria-label="Anterior" onClick={() => api()?.prev()}>
             <ChevronLeft className="size-5" />
           </Button>
           <Button variant="ghost" size="icon" aria-label="Siguiente" onClick={() => api()?.next()}>
             <ChevronRight className="size-5" />
           </Button>
-          <h1 className="ml-1 text-lg font-extrabold tracking-tight sm:text-2xl">{title}</h1>
+          <h1 className="ml-1 truncate text-lg font-extrabold tracking-tight sm:text-2xl">{title}</h1>
+          {isFetching && !isLoading && <span className="ml-2 size-2 animate-pulse rounded-full bg-lavender-400" aria-label="Actualizando" />}
         </div>
         <Button variant="secondary" size="sm" onClick={() => api()?.today()}>
           Hoy
@@ -243,28 +277,41 @@ export default function CalendarPage() {
             className="h-9 w-[9.5rem] rounded-xl border border-line bg-surface pl-8 pr-2 text-sm"
           />
         </label>
-        <Button variant="soft" size="sm" onClick={() => setSlotsOpen(true)} className={isDesktop ? 'xl:hidden' : ''}>
+        <Button variant="soft" size="sm" onClick={() => setSlotsOpen(true)} className="xl:hidden">
           <Clock4 className="size-4" aria-hidden />
           Huecos
+        </Button>
+        {/* En móvil el botón flotante se oculta aquí para no tapar la rejilla: este lo sustituye. */}
+        <Button size="sm" onClick={createInView} className="lg:hidden" aria-label="Nuevo evento">
+          <Plus className="size-4" aria-hidden />
+          Nuevo
         </Button>
       </div>
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div role="tablist" aria-label="Vista" className="flex gap-0.5 rounded-2xl bg-surface-2/70 p-1">
+        <div
+          role="tablist"
+          aria-label="Vista"
+          className="flex gap-0.5 rounded-2xl bg-surface-2/70 p-1"
+          onKeyDown={(e) => onTabsKeyDown(e, VIEW_IDS, view, (id) => api()?.changeView(id))}
+        >
           {VIEWS.map((v) => (
             <button
               key={v.id}
               type="button"
               role="tab"
               aria-selected={view === v.id}
+              tabIndex={view === v.id ? 0 : -1}
               onClick={() => api()?.changeView(v.id)}
               className={cn(
-                'h-8 rounded-xl px-2.5 text-xs font-bold transition-colors sm:px-3',
+                'h-9 rounded-xl px-2.5 text-xs font-bold transition-colors sm:px-3',
                 view === v.id ? 'bg-surface text-fg shadow-soft' : 'text-muted hover:text-fg',
               )}
             >
-              <span className="sm:hidden">{v.short}</span>
-              <span className="hidden sm:inline">{v.label}</span>
+              <span className="sm:hidden" aria-hidden>
+                {v.short}
+              </span>
+              <span className="sr-only sm:not-sr-only">{v.label}</span>
             </button>
           ))}
         </div>
@@ -278,7 +325,7 @@ export default function CalendarPage() {
             className="h-9 w-full rounded-xl border border-line bg-surface pl-9 pr-8 text-sm focus:border-lavender-400 focus:outline-none"
           />
           {query && (
-            <button type="button" aria-label="Limpiar búsqueda" onClick={() => setQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted">
+            <button type="button" aria-label="Limpiar búsqueda" onClick={() => setQuery('')} className="absolute right-1 top-1/2 grid size-7 -translate-y-1/2 place-items-center text-muted">
               <X className="size-4" />
             </button>
           )}
@@ -331,10 +378,13 @@ export default function CalendarPage() {
           )}
           <FullCalendar
             ref={calRef}
-            plugins={[timeGridPlugin, dayGridPlugin, listPlugin, interactionPlugin, rrulePlugin]}
+            plugins={[timeGridPlugin, dayGridPlugin, listPlugin, interactionPlugin]}
             locale={esLocale}
+            // Ver fcTime.ts: hora de reloj del perfil presentada como UTC.
+            timeZone="UTC"
+            now={() => toFcWall(new Date(), tz)}
             initialView={view}
-            initialDate={params.get('date') ?? undefined}
+            initialDate={params.get('date') ?? todayKey}
             headerToolbar={false}
             views={{ timeGrid3Day: { type: 'timeGrid', duration: { days: 3 } } }}
             height="100%"
@@ -378,10 +428,6 @@ export default function CalendarPage() {
       <Modal open={slotsOpen} onClose={() => setSlotsOpen(false)} title="Huecos disponibles">
         {slotsList}
       </Modal>
-
-      <span className="sr-only" aria-live="polite">
-        {title} · {toDateKey(rangeStart)}
-      </span>
     </div>
   );
 }

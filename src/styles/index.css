@@ -42,7 +42,7 @@
 
 /* static: emite siempre las variables (las usa también el CSS de FullCalendar). */
 @theme static {
-  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-sans: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
 
   --color-lavender-50: #f4f1fe;
   --color-lavender-100: #e7e1fc;

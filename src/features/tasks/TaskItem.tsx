@@ -1,10 +1,10 @@
 import { motion } from 'motion/react';
 import { CalendarClock, Clock, ListChecks, Repeat } from 'lucide-react';
-import type { Category, Task } from '@/types/domain';
+import type { Category, Task } from '@shared/types';
 import { TaskCheck } from '@/components/ui/TaskCheck';
-import { PRIORITY_META, TASK_STATUS_LABEL } from '@/lib/constants';
+import { PRIORITY_META, TASK_STATUS_LABEL } from '@shared/constants';
 import { fmtDue } from '@/lib/time/format';
-import { formatMinutes } from '@/lib/time/duration';
+import { formatMinutes } from '@shared/time/duration';
 import { cn } from '@/lib/utils/cn';
 
 export function TaskItem({

@@ -1,4 +1,4 @@
-import { formatMinutes } from '@/lib/time/duration';
+import { formatMinutes } from '../time/duration.ts';
 
 export interface DailySummaryInput {
   greeting: string;

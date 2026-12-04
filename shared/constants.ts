@@ -1,4 +1,5 @@
-import type { Category, EventStatus, Flexibility, Priority, Profile, RecurrencePreset, TaskStatus } from '@/types/domain';
+import type { Category, EventStatus, Flexibility, Priority, Profile, RecurrencePreset, TaskStatus } from './types.ts';
+import { environmentTimeZone } from './time/zoned.ts';
 
 export const PALETTE = {
   lavender: '#8174E8',
@@ -34,7 +35,8 @@ export const DEFAULT_CATEGORIES: Array<Omit<Category, 'id'>> = [
 export function defaultProfile(): Profile {
   return {
     displayName: '',
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Madrid',
+    // Zona del dispositivo solo como valor inicial; después manda la del perfil.
+    timezone: environmentTimeZone(),
     wakeTime: '07:30',
     sleepTime: '23:30',
     weekStartsOn: 1,
@@ -75,6 +77,10 @@ export const RECURRENCE_LABEL: Record<RecurrencePreset, string> = {
   weekly: 'Cada semana',
   monthly: 'Cada mes',
 };
+
+export const MAX_REMINDERS = 5;
+/** 4 semanas: antelación máxima de un recordatorio. */
+export const MAX_REMINDER_OFFSET_MINUTES = 40320;
 
 export const REMINDER_OPTIONS = [
   { minutes: 0, label: 'Al empezar' },

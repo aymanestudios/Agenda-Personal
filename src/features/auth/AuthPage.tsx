@@ -2,12 +2,13 @@ import { useState, type FormEvent } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router';
 import { motion } from 'motion/react';
 import { z } from 'zod';
-import { supabase } from '@/data/supabaseClient';
-import { useAuth } from './AuthProvider';
+import { getSupabase } from '@/data/supabaseClient';
+import { useAuth } from './authContext';
 import { Button } from '@/components/ui/Button';
 import { Field, Input } from '@/components/ui/Field';
 import { LogoMark } from '@/components/layout/Logo';
 import { useApplyTheme } from '@/hooks/useTheme';
+import { environmentTimeZone } from '@shared/time/zoned';
 
 const schema = z.object({
   email: z.string().trim().email('Introduce un correo válido'),
@@ -19,12 +20,13 @@ function translateAuthError(message: string): string {
   if (/email not confirmed/i.test(message)) return 'Confirma tu correo antes de entrar (revisa tu bandeja).';
   if (/already registered/i.test(message)) return 'Ya existe una cuenta con ese correo.';
   if (/rate limit/i.test(message)) return 'Demasiados intentos. Espera un momento.';
+  if (/failed to fetch|network/i.test(message)) return 'Sin conexión con el servidor. Revisa tu internet.';
   return message;
 }
 
 export function AuthPage() {
   useApplyTheme();
-  const { mode, session } = useAuth();
+  const { mode, session, connectionError } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from ?? '/';
@@ -47,15 +49,16 @@ export function AuthPage() {
       setError(parsed.error.issues[0]?.message ?? 'Datos no válidos');
       return;
     }
-    if (!supabase) return;
     setBusy(true);
     try {
+      const supabase = await getSupabase();
+      if (!supabase) return;
       if (isSignUp) {
         const { data, error: err } = await supabase.auth.signUp({
           ...parsed.data,
           options: {
             emailRedirectTo: window.location.origin,
-            data: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+            data: { timezone: environmentTimeZone() },
           },
         });
         if (err) throw err;
@@ -86,6 +89,11 @@ export function AuthPage() {
           <h1 className="mt-4 text-2xl font-extrabold tracking-tight">Kairos</h1>
           <p className="mt-1 text-sm text-muted">Tu tiempo, tu vida, a tu manera.</p>
         </div>
+        {connectionError && (
+          <p role="alert" className="mb-4 rounded-xl bg-peach-100 p-3 text-sm text-peach-700 dark:bg-peach-700/20 dark:text-peach-100">
+            {connectionError}
+          </p>
+        )}
         <form onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>
           <Field label="Correo">
             {(id) => (

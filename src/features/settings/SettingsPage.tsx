@@ -6,14 +6,17 @@ import { Button } from '@/components/ui/Button';
 import { Field, Input, Select } from '@/components/ui/Field';
 import { useProfile, useUpdateProfile } from '@/hooks/useData';
 import { useSettings, type ThemePreference } from '@/stores/settingsStore';
-import { useAuth } from '@/features/auth/AuthProvider';
+import { useAuth } from '@/features/auth/authContext';
 import { useUi } from '@/stores/uiStore';
 import { repository } from '@/data';
 import { clearLocalData } from '@/data/localRepository';
-import { defaultProfile } from '@/lib/constants';
+import { defaultProfile } from '@shared/constants';
+import { environmentTimeZone } from '@shared/time/zoned';
+import { profilePatchSchema, firstError } from '@shared/schemas';
+import { DeleteAccountCard, LocalImportCard } from './AccountCards';
 import { env } from '@/config/env';
 import { cn } from '@/lib/utils/cn';
-import type { Profile } from '@/types/domain';
+import type { Profile } from '@shared/types';
 import { useInstallPrompt } from './useInstallPrompt';
 
 const THEMES: Array<{ id: ThemePreference; label: string; icon: typeof Sun }> = [
@@ -43,6 +46,8 @@ export function SettingsPage() {
 
   const [form, setForm] = useState<Profile>(profile ?? defaultProfile());
   const [confirmWipe, setConfirmWipe] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const deviceTz = environmentTimeZone();
   useEffect(() => {
     if (profile) setForm(profile);
   }, [profile]);
@@ -110,9 +115,26 @@ export function SettingsPage() {
             className="grid gap-4 sm:grid-cols-2"
             onSubmit={(e) => {
               e.preventDefault();
-              updateProfile.mutate({ ...form, displayName: form.displayName.trim().slice(0, 60) });
+              const parsed = profilePatchSchema.safeParse({ ...form, displayName: form.displayName.trim().slice(0, 60) });
+              if (!parsed.success) {
+                setFormError(firstError(parsed.error));
+                return;
+              }
+              setFormError(null);
+              updateProfile.mutate(parsed.data);
             }}
           >
+            {profile && profile.timezone !== deviceTz && (
+              <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-sun-100 p-3 text-sm text-[#6b5200] sm:col-span-2 dark:bg-sun-500/15 dark:text-sun-100">
+                <p className="flex-1">
+                  Tu dispositivo está en <strong>{deviceTz}</strong> y tu perfil en <strong>{profile.timezone}</strong>. Kairos
+                  muestra las horas según tu perfil.
+                </p>
+                <Button type="button" size="sm" variant="secondary" onClick={() => set('timezone', deviceTz)}>
+                  Usar la del dispositivo
+                </Button>
+              </div>
+            )}
             <Field label="Nombre">
               {(id) => (
                 <Input id={id} value={form.displayName} placeholder="¿Cómo te llamamos?" onChange={(e) => set('displayName', e.target.value)} />
@@ -152,8 +174,14 @@ export function SettingsPage() {
               )}
             </Field>
             <p className="text-xs text-muted sm:col-span-2">
-              El horario de despertar y dormir se usa para calcular tu tiempo libre y los huecos disponibles.
+              La zona horaria decide qué es «hoy» y a qué hora se muestran tus eventos. Los eventos de día completo
+              conservan su fecha aunque cambies de zona. El horario de despertar y dormir se usa para calcular tu tiempo libre.
             </p>
+            {formError && (
+              <p role="alert" className="text-sm font-medium text-coral-700 sm:col-span-2 dark:text-coral-500">
+                {formError}
+              </p>
+            )}
             <div className="sm:col-span-2">
               <Button type="submit" loading={updateProfile.isPending}>
                 Guardar cambios
@@ -198,10 +226,9 @@ export function SettingsPage() {
               </Button>
             )}
           </div>
-          {mode === 'supabase' && (
-            <p className="mt-3 text-xs text-muted">La eliminación completa de la cuenta llegará con la auditoría de privacidad (Fase 6).</p>
-          )}
         </Card>
+
+        {mode === 'supabase' && <LocalImportCard />}
 
         <Card>
           <CardTitle>Instalar la app</CardTitle>
@@ -230,7 +257,9 @@ export function SettingsPage() {
           </p>
         </Card>
 
-        <p className="text-center text-xs text-muted">Kairos v{env.appVersion} · Fase 1</p>
+        {mode === 'supabase' && <DeleteAccountCard />}
+
+        <p className="text-center text-xs text-muted">Kairos v{env.appVersion} · Fase 1.5</p>
       </div>
     </div>
   );

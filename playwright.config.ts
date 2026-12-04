@@ -6,7 +6,8 @@ export default defineConfig({
   use: { baseURL: 'http://localhost:5173', trace: 'on-first-retry' },
   projects: [
     { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
-    { name: 'iphone', use: { ...devices['iPhone 14'] } },
+    // Emulación móvil con Chromium (Safari/iOS real debe probarse en un iPhone físico).
+    { name: 'movil', use: { ...devices['Pixel 7'] } },
   ],
   webServer: {
     command: 'npm run dev',

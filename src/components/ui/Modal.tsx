@@ -44,6 +44,8 @@ export function Modal({ open, onClose, title, description, children, footer, siz
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const t = window.setTimeout(() => {
+      // No robar el foco si el usuario (o un test) ya está escribiendo dentro del diálogo.
+      if (panelRef.current?.contains(document.activeElement)) return;
       const target = panelRef.current?.querySelector<HTMLElement>('[autofocus], input, textarea, select, button');
       target?.focus();
     }, 50);

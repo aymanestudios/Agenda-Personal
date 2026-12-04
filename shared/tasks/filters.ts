@@ -1,5 +1,5 @@
-import type { Task } from '@/types/domain';
-import { PRIORITY_META } from '@/lib/constants';
+import type { Task } from '../types.ts';
+import { PRIORITY_META } from '../constants.ts';
 
 export type TaskView = 'today' | 'upcoming' | 'overdue' | 'inbox' | 'nodate' | 'completed';
 

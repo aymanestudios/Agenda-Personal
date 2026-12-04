@@ -4,7 +4,7 @@ import { ChevronsLeft, ChevronsRight, HardDrive, LogOut, Moon, Sun } from 'lucid
 import { NAV_ITEMS } from './navItems';
 import { LogoMark } from './Logo';
 import { useSettings } from '@/stores/settingsStore';
-import { useAuth } from '@/features/auth/AuthProvider';
+import { useAuth } from '@/features/auth/authContext';
 import { cn } from '@/lib/utils/cn';
 
 export function Sidebar({ dark }: { dark: boolean }) {

@@ -5,10 +5,10 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Field, Input, Select, Switch, Textarea } from '@/components/ui/Field';
 import { Chip } from '@/components/ui/misc';
-import { useCategories, useEventMutations, useEvents, useProfile, useTasks } from '@/hooks/useData';
+import { useCategories, useEventMutations, useEventsInRange, useProfileTz, useTasks } from '@/hooks/useData';
 import { useUi } from '@/stores/uiStore';
-import { eventSchema, firstError } from '@/schemas';
-import type { CalendarEvent, EventStatus, Flexibility, NewEvent, Priority, RecurrencePreset } from '@/types/domain';
+import { eventSchema, firstError } from '@shared/schemas';
+import type { CalendarEvent, EventStatus, Flexibility, NewEvent, Priority, RecurrencePreset } from '@shared/types';
 import {
   EVENT_STATUS_LABEL,
   FLEXIBILITY_LABEL,
@@ -16,12 +16,14 @@ import {
   RECURRENCE_LABEL,
   REMINDER_OPTIONS,
   SWATCHES,
-} from '@/lib/constants';
-import { addDaysToKey, atTime, parseDateKey, toDateKey, toTimeString } from '@/lib/time/dateKeys';
-import { presetToRule, ruleToPreset } from '@/lib/time/recurrence';
-import { findConflicts } from '@/lib/time/conflicts';
+} from '@shared/constants';
+import { addDaysToKey, allDayIsoToKey, allDayKeyToIso, diffDaysBetweenKeys, isDateKey, isTimeString } from '@shared/time/dateKeys';
+import { dateKeyInZone, instantAt, timeInZone } from '@shared/time/zoned';
+import { queryRangeForDays } from '@shared/time/agenda';
+import { presetToRule, ruleToPreset } from '@shared/time/recurrence';
+import { findConflicts } from '@shared/time/conflicts';
 import { fmtRange } from '@/lib/time/format';
-import { isOpen } from '@/lib/tasks/filters';
+import { isOpen } from '@shared/tasks/filters';
 import { cn } from '@/lib/utils/cn';
 
 interface FormState {
@@ -44,28 +46,41 @@ interface FormState {
   taskId: string;
 }
 
+/** Próximo múltiplo de `stepMinutes` a partir de ahora (instante real). */
 function roundedNow(stepMinutes: number): Date {
-  const d = new Date();
-  d.setSeconds(0, 0);
-  const m = d.getMinutes();
-  d.setMinutes(Math.ceil((m + 1) / stepMinutes) * stepMinutes);
-  return d;
+  const step = stepMinutes * 60000;
+  return new Date(Math.ceil((Date.now() + 60000) / step) * step);
 }
 
-function fromEvent(src: Partial<NewEvent>, slotMinutes: number): FormState {
-  const start = src.start ? new Date(src.start) : roundedNow(slotMinutes);
-  const end = src.end ? new Date(src.end) : new Date(start.getTime() + 60 * 60000);
+/** Convierte un evento (o borrador) en campos de formulario, en la zona del perfil. */
+function fromEvent(src: Partial<NewEvent>, slotMinutes: number, tz: string): FormState {
   const allDay = src.allDay ?? false;
-  // En día completo el fin es exclusivo: mostramos el último día incluido.
-  const endShown = allDay ? new Date(end.getTime() - 1) : end;
+  let startDate: string;
+  let endDate: string;
+  let startTime: string;
+  let endTime: string;
+  if (allDay && src.start && src.end) {
+    // Día completo: fecha flotante; el fin es exclusivo, mostramos el último día incluido.
+    startDate = allDayIsoToKey(src.start);
+    endDate = addDaysToKey(allDayIsoToKey(src.end), -1);
+    startTime = '09:00';
+    endTime = '10:00';
+  } else {
+    const start = src.start ? new Date(src.start) : roundedNow(slotMinutes);
+    const end = src.end ? new Date(src.end) : new Date(start.getTime() + 60 * 60000);
+    startDate = dateKeyInZone(start, tz);
+    startTime = timeInZone(start, tz);
+    endDate = dateKeyInZone(end, tz);
+    endTime = timeInZone(end, tz);
+  }
   return {
     title: src.title ?? '',
     description: src.description ?? '',
     allDay,
-    startDate: toDateKey(start),
-    startTime: toTimeString(start),
-    endDate: toDateKey(endShown),
-    endTime: toTimeString(end),
+    startDate,
+    startTime,
+    endDate: endDate < startDate ? startDate : endDate,
+    endTime,
     categoryId: src.categoryId ?? '',
     color: src.color ?? '',
     priority: src.priority ?? 'medium',
@@ -79,20 +94,24 @@ function fromEvent(src: Partial<NewEvent>, slotMinutes: number): FormState {
   };
 }
 
-function toRange(f: FormState): { start: Date; end: Date } {
+/** Instantes reales del formulario. Día completo → fechas flotantes (00:00 UTC). */
+function toRange(f: FormState, tz: string): { start: Date; end: Date } | null {
+  if (!isDateKey(f.startDate) || !isDateKey(f.endDate)) return null;
   if (f.allDay) {
-    return { start: parseDateKey(f.startDate), end: parseDateKey(addDaysToKey(f.endDate, 1)) };
+    return { start: new Date(allDayKeyToIso(f.startDate)), end: new Date(allDayKeyToIso(addDaysToKey(f.endDate, 1))) };
   }
-  return { start: atTime(parseDateKey(f.startDate), f.startTime), end: atTime(parseDateKey(f.endDate), f.endTime) };
+  if (!isTimeString(f.startTime) || !isTimeString(f.endTime)) return null;
+  return { start: instantAt(f.startDate, f.startTime, tz), end: instantAt(f.endDate, f.endTime, tz) };
 }
 
-function toNewEvent(f: FormState): NewEvent {
-  const { start, end } = toRange(f);
+function toNewEvent(f: FormState, tz: string, keepTz?: string): NewEvent | null {
+  const r = toRange(f, tz);
+  if (!r) return null;
   return {
     title: f.title.trim(),
     description: f.description.trim() || null,
-    start: start.toISOString(),
-    end: end.toISOString(),
+    start: r.start.toISOString(),
+    end: r.end.toISOString(),
     allDay: f.allDay,
     categoryId: f.categoryId || null,
     color: f.color || null,
@@ -104,6 +123,8 @@ function toNewEvent(f: FormState): NewEvent {
     status: f.status,
     flexibility: f.flexibility,
     taskId: f.taskId || null,
+    // La zona con la que se editan las horas pasa a ser la del evento (sus repeticiones la usarán).
+    timezone: f.allDay && keepTz ? keepTz : tz,
   };
 }
 
@@ -119,58 +140,61 @@ export function EventDialog({
   onClose: () => void;
 }) {
   const { data: categories = [] } = useCategories();
-  const { data: events = [] } = useEvents();
   const { data: tasks = [] } = useTasks();
-  const { data: profile } = useProfile();
+  const { profile, tz } = useProfileTz();
   const { create, update, remove } = useEventMutations();
   const toast = useUi((s) => s.toast);
-  const slot = profile?.slotMinutes ?? 30;
+  const slot = profile.slotMinutes;
 
-  const [form, setForm] = useState<FormState>(() => fromEvent(event ?? draft ?? {}, slot));
+  const [form, setForm] = useState<FormState>(() => fromEvent(event ?? draft ?? {}, slot, tz));
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setForm(fromEvent(event ?? draft ?? {}, slot));
+    setForm(fromEvent(event ?? draft ?? {}, slot, tz));
     setError(null);
     setConfirmDelete(false);
-    // Solo al abrir con otro origen; `slot` no debe resetear un formulario en edición.
+    // Solo al abrir con otro origen; `slot`/`tz` no deben resetear un formulario en edición.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, event, draft]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
 
+  /** Al cambiar la hora de inicio se conserva la duración. */
   function setStartTime(value: string) {
     setForm((f) => {
-      const prev = toRange(f);
+      const prev = toRange(f, tz);
+      if (!prev || !isTimeString(value)) return { ...f, startTime: value };
       const duration = Math.max(prev.end.getTime() - prev.start.getTime(), slot * 60000);
-      const start = atTime(parseDateKey(f.startDate), value);
+      const start = instantAt(f.startDate, value, tz);
       const end = new Date(start.getTime() + duration);
-      return { ...f, startTime: value, endDate: toDateKey(end), endTime: toTimeString(end) };
+      return { ...f, startTime: value, endDate: dateKeyInZone(end, tz), endTime: timeInZone(end, tz) };
     });
   }
 
+  /** Al cambiar el día de inicio, el fin se desplaza los mismos días. */
   function setStartDate(value: string) {
     setForm((f) => {
-      if (!value) return f;
-      const delta = Math.round((parseDateKey(value).getTime() - parseDateKey(f.startDate).getTime()) / 86400000);
+      if (!isDateKey(value) || !isDateKey(f.startDate)) return { ...f, startDate: value };
+      const delta = diffDaysBetweenKeys(f.startDate, value);
       return { ...f, startDate: value, endDate: addDaysToKey(f.endDate, delta) };
     });
   }
 
-  const range = useMemo(() => {
-    try {
-      return toRange(form);
-    } catch {
-      return null;
-    }
-  }, [form]);
+  const range = useMemo(() => toRange(form, tz), [form, tz]);
+
+  // Eventos de alrededor del día elegido, para detectar solapes (consulta por rango, en caché).
+  const around = useMemo(() => {
+    const k = isDateKey(form.startDate) ? form.startDate : dateKeyInZone(new Date(), tz);
+    return queryRangeForDays(k, addDaysToKey(isDateKey(form.endDate) ? form.endDate : k, 1), tz, 1);
+  }, [form.startDate, form.endDate, tz]);
+  const { data: nearby = [] } = useEventsInRange(around.from, around.to, open);
 
   const conflicts = useMemo(() => {
-    if (!range || form.status === 'cancelled') return [];
-    return findConflicts({ id: event?.id, start: range.start, end: range.end, allDay: form.allDay }, events);
-  }, [range, form.allDay, form.status, events, event?.id]);
+    if (!open || !range || form.status === 'cancelled') return [];
+    return findConflicts({ id: event?.id, start: range.start, end: range.end, allDay: form.allDay }, nearby, tz);
+  }, [open, range, form.allDay, form.status, nearby, event?.id, tz]);
 
   const category = categories.find((c) => c.id === form.categoryId);
   const accent = form.color || category?.color || SWATCHES[0];
@@ -179,7 +203,11 @@ export function EventDialog({
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    const input = toNewEvent(form);
+    const input = toNewEvent(form, tz, event?.timezone);
+    if (!input) {
+      setError('Revisa las fechas y horas');
+      return;
+    }
     const parsed = eventSchema.safeParse(input);
     if (!parsed.success) {
       setError(firstError(parsed.error));
@@ -231,7 +259,7 @@ export function EventDialog({
       open={open}
       onClose={onClose}
       title={event ? 'Editar evento' : 'Nuevo evento'}
-      description={range ? fmtRange(range.start, range.end, form.allDay) : undefined}
+      description={range ? `${fmtRange(range.start, range.end, form.allDay, tz)} · ${tz}` : undefined}
       size="lg"
       footer={
         <>

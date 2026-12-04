@@ -7,7 +7,10 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
   resolve: {
-    alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
+    alias: {
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+      '@shared': fileURLToPath(new URL('./shared', import.meta.url)),
+    },
   },
   plugins: [
     react(),
@@ -33,27 +36,34 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Solo el "shell" de la app (y las fuentes, ahora alojadas en el proyecto).
+        // Nunca se cachean respuestas de Supabase: son datos privados del usuario.
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        globIgnores: ['**/*-ext-*.woff2', '**/*cyrillic*.woff2', '**/*vietnamese*.woff2'],
         navigateFallback: '/index.html',
-        // Nunca cacheamos respuestas de Supabase: son datos privados del usuario.
-        navigateFallbackDenylist: [/^\/auth\/v1/, /^\/rest\/v1/],
-        runtimeCaching: [
-          {
-            urlPattern: ({ url }) =>
-              url.origin === 'https://fonts.googleapis.com' || url.origin === 'https://fonts.gstatic.com',
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'kairos-fonts',
-              expiration: { maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 * 365 },
-            },
-          },
-        ],
+        runtimeCaching: [],
       },
       devOptions: { enabled: false },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        // Librerías estables en chunks propios: se cachean entre versiones de la app.
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (/[\\/]node_modules[\\/](react|react-dom|scheduler|react-router)[\\/]/.test(id)) return 'vendor-react';
+          if (/[\\/]node_modules[\\/](motion|framer-motion|motion-dom|motion-utils)[\\/]/.test(id)) return 'vendor-motion';
+          if (id.includes('@supabase')) return 'vendor-supabase';
+          if (id.includes('@fullcalendar') || id.includes('preact')) return 'vendor-calendar';
+          if (id.includes('@tanstack') || id.includes('zustand') || id.includes('/zod/')) return 'vendor-data';
+          return undefined;
+        },
+      },
+    },
+  },
   test: {
-    include: ['src/**/*.test.ts'],
+    include: ['shared/**/*.test.ts', 'src/**/*.test.ts'],
     environment: 'node',
   },
 });

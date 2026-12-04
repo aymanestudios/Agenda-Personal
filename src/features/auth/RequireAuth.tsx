@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Navigate, useLocation } from 'react-router';
-import { useAuth } from './AuthProvider';
+import { useAuth } from './authContext';
 import { LogoMark } from '@/components/layout/Logo';
 
 /** En modo Supabase exige sesión. En modo local deja pasar (no hay cuentas). */

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { CornerDownLeft, Plus } from 'lucide-react';
 import { useTaskMutations } from '@/hooks/useData';
-import { parseQuickTask } from '@/lib/tasks/quickParse';
+import { parseQuickTask } from '@shared/tasks/quickParse';
 
 /** Captura rápida: "Entregar práctica mañana !alta #programación". Sin IA. */
 export function QuickAddTask({ todayKey, defaultDue }: { todayKey: string; defaultDue: string | null }) {
@@ -25,6 +25,7 @@ export function QuickAddTask({ todayKey, defaultDue }: { todayKey: string; defau
         tags: q.tags,
         estimatedMinutes: null,
         recurrence: 'none',
+        seriesId: null,
         subtasks: [],
       });
     } catch {

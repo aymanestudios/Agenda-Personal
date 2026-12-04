@@ -1,4 +1,4 @@
-import type { Interval } from '@/types/domain';
+import type { Interval } from '../types.ts';
 
 /** Une intervalos solapados o contiguos. Devuelve una copia ordenada. */
 export function mergeIntervals(intervals: Interval[]): Interval[] {

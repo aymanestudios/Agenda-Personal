@@ -1,4 +1,5 @@
-// Tipos de dominio de Kairos. La capa de datos (local o Supabase) traduce a/desde estos tipos.
+// Tipos de dominio de Kairos, compartidos por el frontend y el futuro backend de IA.
+// Sin dependencias de React, DOM ni APIs de navegador.
 
 export type Priority = 'low' | 'medium' | 'high' | 'urgent';
 export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'postponed' | 'cancelled';
@@ -19,9 +20,12 @@ export interface CalendarEvent {
   id: string;
   title: string;
   description: string | null;
-  /** ISO 8601 con zona (UTC). */
+  /**
+   * Evento con hora: instante ISO 8601 en UTC.
+   * Día completo: fecha "flotante" yyyy-MM-ddT00:00:00.000Z (ver allDayKeyToIso).
+   */
   start: string;
-  /** ISO 8601. Para eventos de día completo es exclusivo (00:00 del día siguiente). */
+  /** Igual que `start`. En día completo es exclusivo (00:00 UTC del día siguiente). */
   end: string;
   allDay: boolean;
   categoryId: string | null;
@@ -38,6 +42,8 @@ export interface CalendarEvent {
   status: EventStatus;
   flexibility: Flexibility;
   taskId: string | null;
+  /** Zona IANA en la que se definió (las repeticiones conservan su hora local). */
+  timezone: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -63,6 +69,8 @@ export interface Task {
   tags: string[];
   estimatedMinutes: number | null;
   recurrence: RecurrencePreset;
+  /** Identifica todas las repeticiones de una tarea recurrente. (seriesId, dueDate) es único. */
+  seriesId: string | null;
   subtasks: Subtask[];
   completedAt: string | null;
   createdAt: string;
@@ -84,6 +92,12 @@ export interface Profile {
   sleepTime: string;
   weekStartsOn: 0 | 1;
   slotMinutes: 15 | 30;
+}
+
+/** Rango de consulta [from, to) en instantes ISO UTC. */
+export interface DateRange {
+  from: string;
+  to: string;
 }
 
 export interface Interval {

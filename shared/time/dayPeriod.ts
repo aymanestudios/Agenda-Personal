@@ -1,8 +1,10 @@
 export type DayPeriod = 'morning' | 'afternoon' | 'night';
 
-/** Mañana 6–13 h, tarde 13–21 h, noche el resto (horario habitual en España). */
-export function getDayPeriod(date: Date): DayPeriod {
-  const h = date.getHours();
+import { zonedParts } from './zoned.ts';
+
+/** Mañana 6–13 h, tarde 13–21 h, noche el resto, según la hora local de la zona del usuario. */
+export function getDayPeriod(date: Date, timeZone: string): DayPeriod {
+  const h = zonedParts(date, timeZone).hour;
   if (h >= 6 && h < 13) return 'morning';
   if (h >= 13 && h < 21) return 'afternoon';
   return 'night';

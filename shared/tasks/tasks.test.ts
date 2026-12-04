@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { parseQuickTask } from './quickParse';
 import { filterTasks, todayProgress } from './filters';
-import { getDayPeriod, greetingFor } from '@/lib/time/dayPeriod';
-import { formatCountdown, formatMinutes } from '@/lib/time/duration';
-import type { Task } from '@/types/domain';
+import { getDayPeriod, greetingFor } from '../time/dayPeriod';
+import { formatCountdown, formatMinutes } from '../time/duration';
+import type { Task } from '../types';
 
 // 26 nov 2026 es jueves
 const TODAY = '2026-11-26';
@@ -40,6 +40,7 @@ function task(p: Partial<Task>): Task {
     tags: [],
     estimatedMinutes: null,
     recurrence: 'none',
+    seriesId: null,
     subtasks: [],
     completedAt: null,
     createdAt: '2026-11-01T00:00:00Z',
@@ -76,9 +77,11 @@ describe('filtros de tareas', () => {
 
 describe('textos locales', () => {
   it('saludo según la hora', () => {
-    expect(getDayPeriod(new Date(2026, 10, 26, 8))).toBe('morning');
-    expect(getDayPeriod(new Date(2026, 10, 26, 16))).toBe('afternoon');
-    expect(getDayPeriod(new Date(2026, 10, 26, 23))).toBe('night');
+    // 07:00Z = 08:00 en Madrid; 15:00Z = 16:00; 22:00Z = 23:00 (y 17:00 en Nueva York).
+    expect(getDayPeriod(new Date('2026-11-26T07:00:00Z'), 'Europe/Madrid')).toBe('morning');
+    expect(getDayPeriod(new Date('2026-11-26T15:00:00Z'), 'Europe/Madrid')).toBe('afternoon');
+    expect(getDayPeriod(new Date('2026-11-26T22:00:00Z'), 'Europe/Madrid')).toBe('night');
+    expect(getDayPeriod(new Date('2026-11-26T22:00:00Z'), 'America/New_York')).toBe('afternoon');
     expect(greetingFor('morning', 'Aymane')).toBe('Buenos días, Aymane');
   });
 

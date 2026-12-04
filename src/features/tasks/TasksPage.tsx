@@ -5,11 +5,12 @@ import { PageHeader } from '@/components/layout/AppShell';
 import { QuickAddTask } from './QuickAddTask';
 import { TaskItem } from './TaskItem';
 import { EmptyState, ErrorState, Skeleton } from '@/components/ui/misc';
-import { useCategories, useTaskMutations, useTasks } from '@/hooks/useData';
+import { useCategories, useProfileTz, useTaskMutations, useTasks } from '@/hooks/useData';
 import { useUi } from '@/stores/uiStore';
 import { useNow } from '@/hooks/useNow';
-import { TASK_VIEWS, filterTasks, todayProgress, type TaskView } from '@/lib/tasks/filters';
-import { toDateKey } from '@/lib/time/dateKeys';
+import { TASK_VIEWS, filterTasks, matchesView, sortCompleted, sortTasks, todayProgress, type TaskView } from '@shared/tasks/filters';
+import { dateKeyInZone } from '@shared/time/zoned';
+import { onTabsKeyDown } from '@/lib/utils/a11y';
 import { cn } from '@/lib/utils/cn';
 
 const EMPTY: Record<TaskView, { title: string; description: string }> = {
@@ -26,7 +27,8 @@ export function TasksPage() {
   const [query, setQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
   const now = useNow(60_000);
-  const todayKey = toDateKey(now);
+  const { tz } = useProfileTz();
+  const todayKey = dateKeyInZone(now, tz);
 
   const { data: tasks = [], isLoading, error, refetch } = useTasks();
   const { data: categories = [] } = useCategories();
@@ -63,12 +65,18 @@ export function TasksPage() {
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const base = filterTasks(tasks, view, todayKey);
-    if (view !== 'completed') {
-      tasks.forEach((t) => {
-        if (lingering.has(t.id) && !base.includes(t)) base.push(t);
-      });
-    }
+    // Las recién completadas siguen en su sitio un instante (se ve la animación sin saltos).
+    const inView = tasks.filter(
+      (t) =>
+        matchesView(t, view, todayKey) ||
+        (view !== 'completed' && lingering.has(t.id) && matchesView({ ...t, status: 'pending' }, view, todayKey)),
+    );
+    const base =
+      view === 'completed'
+        ? sortCompleted(inView)
+        : sortTasks(inView.map((t) => (lingering.has(t.id) ? { ...t, status: 'pending' as const } : t))).map(
+            (t) => tasks.find((x) => x.id === t.id) ?? t,
+          );
     return base.filter(
       (t) =>
         (!categoryFilter || t.categoryId === categoryFilter) &&
@@ -91,16 +99,22 @@ export function TasksPage() {
       <QuickAddTask todayKey={todayKey} defaultDue={view === 'today' ? todayKey : null} />
 
       <div className="mt-5 -mx-4 overflow-x-auto px-4 scrollbar-none sm:mx-0 sm:px-0">
-        <div role="tablist" aria-label="Vistas de tareas" className="flex w-max gap-1 rounded-2xl bg-surface-2/70 p-1">
+        <div
+          role="tablist"
+          aria-label="Vistas de tareas"
+          className="flex w-max gap-1 rounded-2xl bg-surface-2/70 p-1"
+          onKeyDown={(e) => onTabsKeyDown(e, TASK_VIEWS.map((v) => v.id), view, setView)}
+        >
           {TASK_VIEWS.map((v) => (
             <button
               key={v.id}
               role="tab"
               type="button"
               aria-selected={view === v.id}
+              tabIndex={view === v.id ? 0 : -1}
               onClick={() => setView(v.id)}
               className={cn(
-                'relative flex h-9 items-center gap-1.5 rounded-xl px-3 text-sm font-semibold transition-colors',
+                'relative flex h-10 items-center gap-1.5 rounded-xl px-3 text-sm font-semibold transition-colors',
                 view === v.id ? 'text-fg' : 'text-muted hover:text-fg',
               )}
             >

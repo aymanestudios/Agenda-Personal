@@ -1,5 +1,5 @@
-import type { Priority } from '@/types/domain';
-import { addDaysToKey, parseDateKey, toDateKey } from '@/lib/time/dateKeys';
+import type { Priority } from '../types.ts';
+import { addDaysToKey, weekdayOfKey } from '../time/dateKeys.ts';
 
 export interface QuickTask {
   title: string;
@@ -72,11 +72,9 @@ export function parseQuickTask(input: string, todayKey: string): QuickTask {
     const dayWord = isEl ? next : w;
     const target = WEEKDAYS[dayWord];
     if (target !== undefined && (isEl || kept.length > 0)) {
-      const today = parseDateKey(todayKey);
-      let diff = (target - today.getDay() + 7) % 7;
+      let diff = (target - weekdayOfKey(todayKey) + 7) % 7;
       if (diff === 0) diff = 7;
-      today.setDate(today.getDate() + diff);
-      dueDate = toDateKey(today);
+      dueDate = addDaysToKey(todayKey, diff);
       if (isEl) i++;
       continue;
     }

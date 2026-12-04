@@ -13,9 +13,9 @@ import type {
   Task,
   TaskPatch,
   TaskStatus,
-} from '@/types/domain';
-import { defaultProfile } from '@/lib/constants';
-import { presetToRule, ruleToPreset } from '@/lib/time/recurrence';
+} from '@shared/types';
+import { defaultProfile } from '@shared/constants';
+import { presetToRule, ruleToPreset } from '@shared/time/recurrence';
 import { RepositoryError, type Repository } from './repository';
 
 // ---------- Filas de la base de datos (snake_case) ----------
@@ -42,6 +42,7 @@ interface EventRow {
   reminder_offsets: number[] | null;
   recurrence_rule: string | null;
   recurrence_until: string | null;
+  timezone: string;
   status: EventStatus;
   flexibility: Flexibility;
   task_id: string | null;
@@ -51,7 +52,6 @@ interface EventRow {
 
 interface SubtaskRow {
   id: string;
-  task_id: string;
   title: string;
   done: boolean;
   position: number;
@@ -68,6 +68,7 @@ interface TaskRow {
   tags: string[] | null;
   estimated_minutes: number | null;
   recurrence_rule: string | null;
+  series_id: string | null;
   completed_at: string | null;
   created_at: string;
   updated_at: string;
@@ -88,12 +89,15 @@ interface ProfileRow {
 
 const mapCategory = (r: CategoryRow): Category => ({ ...r });
 
+/** Postgres devuelve "2026-12-24T00:00:00+00:00"; normalizamos a ISO con milisegundos. */
+const iso = (v: string) => new Date(v).toISOString();
+
 const mapEvent = (r: EventRow): CalendarEvent => ({
   id: r.id,
   title: r.title,
   description: r.description,
-  start: r.starts_at,
-  end: r.ends_at,
+  start: iso(r.starts_at),
+  end: iso(r.ends_at),
   allDay: r.all_day,
   categoryId: r.category_id,
   color: r.color,
@@ -105,6 +109,7 @@ const mapEvent = (r: EventRow): CalendarEvent => ({
   status: r.status,
   flexibility: r.flexibility,
   taskId: r.task_id,
+  timezone: r.timezone,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -125,13 +130,14 @@ const EVENT_FIELDS: Record<keyof NewEvent, keyof EventRow> = {
   status: 'status',
   flexibility: 'flexibility',
   taskId: 'task_id',
+  timezone: 'timezone',
 };
 
 function eventToRow(patch: EventPatch): Record<string, unknown> {
   const row: Record<string, unknown> = {};
   (Object.keys(patch) as Array<keyof NewEvent>).forEach((k) => {
     const v = patch[k];
-    if (v !== undefined) row[EVENT_FIELDS[k]] = v;
+    if (v !== undefined && k in EVENT_FIELDS) row[EVENT_FIELDS[k]] = v;
   });
   return row;
 }
@@ -153,13 +159,15 @@ const mapTask = (r: TaskRow): Task => ({
   tags: r.tags ?? [],
   estimatedMinutes: r.estimated_minutes,
   recurrence: ruleToPreset(r.recurrence_rule),
+  seriesId: r.series_id,
   subtasks: mapSubtasks(r.subtasks),
   completedAt: r.completed_at,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
 
-function taskToRow(patch: TaskPatch): Record<string, unknown> {
+/** Tarea → JSON con columnas para la RPC `save_task`. Solo incluye las claves presentes. */
+function taskToJson(patch: TaskPatch): Record<string, unknown> {
   const row: Record<string, unknown> = {};
   if (patch.title !== undefined) row.title = patch.title;
   if (patch.notes !== undefined) row.notes = patch.notes;
@@ -170,6 +178,7 @@ function taskToRow(patch: TaskPatch): Record<string, unknown> {
   if (patch.tags !== undefined) row.tags = patch.tags;
   if (patch.estimatedMinutes !== undefined) row.estimated_minutes = patch.estimatedMinutes;
   if (patch.recurrence !== undefined) row.recurrence_rule = presetToRule(patch.recurrence);
+  if (patch.seriesId !== undefined) row.series_id = patch.seriesId;
   if (patch.completedAt !== undefined) row.completed_at = patch.completedAt;
   return row;
 }
@@ -187,33 +196,59 @@ const mapProfile = (r: ProfileRow | null): Profile => {
   };
 };
 
-function fail(error: PostgrestError | Error, message: string): never {
-  throw new RepositoryError(message, error);
+function classify(error: PostgrestError | Error): RepositoryError['code'] {
+  const code = (error as PostgrestError).code;
+  if (error.message?.includes('Failed to fetch') || error.message?.includes('NetworkError')) return 'network';
+  if (code === 'PGRST301' || code === '28000' || code === '42501') return 'auth';
+  if (code === 'P0002' || code === 'PGRST116') return 'not_found';
+  if (code === '23505') return 'conflict';
+  if (code?.startsWith('22') || code?.startsWith('23')) return 'validation';
+  return 'unknown';
 }
+
+function fail(error: PostgrestError | Error, message: string): never {
+  const code = classify(error);
+  const text =
+    code === 'network'
+      ? 'Sin conexión con el servidor. Revisa tu internet e inténtalo de nuevo.'
+      : code === 'auth'
+        ? 'Tu sesión ha caducado o no tienes permiso. Vuelve a iniciar sesión.'
+        : message;
+  throw new RepositoryError(text, error, code);
+}
+
+const TASK_SELECT = '*, subtasks(id,title,done,position)';
 
 // ---------- Repositorio ----------
 
 export function createSupabaseRepository(sb: SupabaseClient): Repository {
   async function userId(): Promise<string> {
     const { data, error } = await sb.auth.getUser();
-    if (error || !data.user) throw new RepositoryError('Sesión no válida. Vuelve a iniciar sesión.', error);
+    if (error || !data.user) throw new RepositoryError('Sesión no válida. Vuelve a iniciar sesión.', error, 'auth');
     return data.user.id;
   }
 
-  async function replaceSubtasks(taskId: string, subtasks: Subtask[]) {
-    const del = await sb.from('subtasks').delete().eq('task_id', taskId);
-    if (del.error) fail(del.error, 'No se pudieron actualizar las subtareas.');
-    if (subtasks.length === 0) return;
-    const ins = await sb.from('subtasks').insert(
-      subtasks.map((s, position) => ({ id: s.id, task_id: taskId, title: s.title, done: s.done, position })),
-    );
-    if (ins.error) fail(ins.error, 'No se pudieron guardar las subtareas.');
-  }
-
   async function fetchTask(id: string): Promise<Task> {
-    const { data, error } = await sb.from('tasks').select('*, subtasks(*)').eq('id', id).single();
+    const { data, error } = await sb.from('tasks').select(TASK_SELECT).eq('id', id).single();
     if (error) fail(error, 'No se pudo leer la tarea.');
     return mapTask(data as TaskRow);
+  }
+
+  /** RPC transaccional: tarea + subtareas en una sola transacción de PostgreSQL. */
+  async function saveTask(args: {
+    id: string | null;
+    task: Record<string, unknown>;
+    subtasks: Subtask[] | null;
+    create: boolean;
+  }): Promise<{ id: string; created: boolean }> {
+    const { data, error } = await sb.rpc('save_task', {
+      p_id: args.id,
+      p_task: args.task,
+      p_subtasks: args.subtasks,
+      p_create: args.create,
+    });
+    if (error) fail(error, 'No se pudo guardar la tarea.');
+    return data as { id: string; created: boolean };
   }
 
   const repo: Repository = {
@@ -225,14 +260,39 @@ export function createSupabaseRepository(sb: SupabaseClient): Repository {
       return (data as CategoryRow[]).map(mapCategory);
     },
 
-    async listEvents() {
-      const { data, error } = await sb.from('events').select('*').order('starts_at');
-      if (error) fail(error, 'No se pudieron cargar los eventos.');
-      return (data as EventRow[]).map(mapEvent);
+    async listEvents(range) {
+      // Dos consultas indexadas: eventos sueltos que se solapan + series activas.
+      const untilFloor = new Date(new Date(range.from).getTime() - 86_400_000).toISOString().slice(0, 10);
+      const [single, series] = await Promise.all([
+        sb
+          .from('events')
+          .select('*')
+          .is('recurrence_rule', null)
+          .lt('starts_at', range.to)
+          .gt('ends_at', range.from),
+        sb
+          .from('events')
+          .select('*')
+          .not('recurrence_rule', 'is', null)
+          .lt('starts_at', range.to)
+          .or(`recurrence_until.is.null,recurrence_until.gte.${untilFloor}`),
+      ]);
+      if (single.error) fail(single.error, 'No se pudieron cargar los eventos.');
+      if (series.error) fail(series.error, 'No se pudieron cargar los eventos.');
+      return [...(single.data as EventRow[]), ...(series.data as EventRow[])].map(mapEvent);
     },
     async createEvent(input) {
-      const { data, error } = await sb.from('events').insert(eventToRow(input)).select().single();
-      if (error) fail(error, 'No se pudo crear el evento.');
+      const { id, ...rest } = input;
+      const row = { ...eventToRow(rest), ...(id ? { id } : {}) };
+      const { data, error } = await sb.from('events').insert(row).select().single();
+      if (error) {
+        // Reintento con el mismo id (doble toque, red inestable): devolvemos el existente.
+        if (error.code === '23505' && id) {
+          const existing = await sb.from('events').select('*').eq('id', id).single();
+          if (!existing.error) return mapEvent(existing.data as EventRow);
+        }
+        fail(error, 'No se pudo crear el evento.');
+      }
       return mapEvent(data as EventRow);
     },
     async updateEvent(id, patch) {
@@ -246,26 +306,24 @@ export function createSupabaseRepository(sb: SupabaseClient): Repository {
     },
 
     async listTasks() {
-      const { data, error } = await sb.from('tasks').select('*, subtasks(*)').order('created_at');
+      const { data, error } = await sb.from('tasks').select(TASK_SELECT).order('created_at');
       if (error) fail(error, 'No se pudieron cargar las tareas.');
       return (data as TaskRow[]).map(mapTask);
     },
-    async createTask(input: NewTask) {
+    async createTask(input: NewTask & { id?: string }) {
+      const { id, subtasks, ...rest } = input;
+      const res = await saveTask({ id: id ?? null, task: taskToJson(rest), subtasks, create: true });
+      return fetchTask(res.id);
+    },
+    async ensureTaskOccurrence(input) {
       const { subtasks, ...rest } = input;
-      const { data, error } = await sb.from('tasks').insert(taskToRow(rest)).select().single();
-      if (error) fail(error, 'No se pudo crear la tarea.');
-      const created = data as TaskRow;
-      if (subtasks.length) await replaceSubtasks(created.id, subtasks);
-      return fetchTask(created.id);
+      // ON CONFLICT DO NOTHING sobre UNIQUE (user_id, series_id, due_date): seguro entre dispositivos.
+      const res = await saveTask({ id: null, task: taskToJson(rest), subtasks, create: true });
+      return { task: await fetchTask(res.id), created: res.created };
     },
     async updateTask(id, patch) {
       const { subtasks, ...rest } = patch;
-      const row = taskToRow(rest);
-      if (Object.keys(row).length) {
-        const { error } = await sb.from('tasks').update(row).eq('id', id);
-        if (error) fail(error, 'No se pudo actualizar la tarea.');
-      }
-      if (subtasks) await replaceSubtasks(id, subtasks);
+      await saveTask({ id, task: taskToJson(rest), subtasks: subtasks ?? null, create: false });
       return fetchTask(id);
     },
     async deleteTask(id) {
@@ -274,13 +332,13 @@ export function createSupabaseRepository(sb: SupabaseClient): Repository {
     },
 
     async getProfile() {
-      const id = await userId();
-      const { data, error } = await sb.from('profiles').select('*').eq('id', id).maybeSingle();
+      const uid = await userId();
+      const { data, error } = await sb.from('profiles').select('*').eq('id', uid).maybeSingle();
       if (error) fail(error, 'No se pudo cargar tu perfil.');
       return mapProfile(data as ProfileRow | null);
     },
     async updateProfile(patch) {
-      const id = await userId();
+      const uid = await userId();
       const row: Record<string, unknown> = {};
       if (patch.displayName !== undefined) row.display_name = patch.displayName;
       if (patch.timezone !== undefined) row.timezone = patch.timezone;
@@ -288,7 +346,7 @@ export function createSupabaseRepository(sb: SupabaseClient): Repository {
       if (patch.sleepTime !== undefined) row.sleep_time = patch.sleepTime;
       if (patch.weekStartsOn !== undefined) row.week_starts_on = patch.weekStartsOn;
       if (patch.slotMinutes !== undefined) row.slot_minutes = patch.slotMinutes;
-      const { data, error } = await sb.from('profiles').update(row).eq('id', id).select().single();
+      const { data, error } = await sb.from('profiles').update(row).eq('id', uid).select().single();
       if (error) fail(error, 'No se pudo guardar tu perfil.');
       return mapProfile(data as ProfileRow);
     },
@@ -297,10 +355,18 @@ export function createSupabaseRepository(sb: SupabaseClient): Repository {
       const [profile, categories, events, tasks] = await Promise.all([
         repo.getProfile(),
         repo.listCategories(),
-        repo.listEvents(),
+        sb.from('events').select('*'),
         repo.listTasks(),
       ]);
-      return { exportedAt: new Date().toISOString(), mode: 'supabase', profile, categories, events, tasks };
+      if (events.error) fail(events.error, 'No se pudieron exportar los eventos.');
+      return {
+        exportedAt: new Date().toISOString(),
+        mode: 'supabase',
+        profile,
+        categories,
+        events: (events.data as EventRow[]).map(mapEvent),
+        tasks,
+      };
     },
   };
   return repo;

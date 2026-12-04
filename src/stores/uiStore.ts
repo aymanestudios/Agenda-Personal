@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { CalendarEvent, NewEvent, NewTask, Task } from '@/types/domain';
+import type { CalendarEvent, NewEvent, NewTask, Task } from '@shared/types';
 
 export type EventDialogState =
   | { open: false }
@@ -19,6 +19,9 @@ interface UiState {
   taskDialog: TaskDialogState;
   toasts: Toast[];
   celebrateAt: number | null;
+  /** Eventos recién creados (id → instante) para animar su aparición. */
+  recentEventIds: Record<string, number>;
+  markEventCreated: (id: string) => void;
   openEvent: (opts?: { event?: CalendarEvent; draft?: Partial<NewEvent> }) => void;
   closeEvent: () => void;
   openTask: (opts?: { task?: Task; draft?: Partial<NewTask> }) => void;
@@ -35,6 +38,19 @@ export const useUi = create<UiState>()((set) => ({
   taskDialog: { open: false },
   toasts: [],
   celebrateAt: null,
+  recentEventIds: {},
+  markEventCreated: (id) => {
+    set((s) => ({ recentEventIds: { ...s.recentEventIds, [id]: Date.now() } }));
+    setTimeout(
+      () =>
+        set((s) => {
+          const next = { ...s.recentEventIds };
+          delete next[id];
+          return { recentEventIds: next };
+        }),
+      1500,
+    );
+  },
   openEvent: (opts) => set({ eventDialog: { open: true, ...opts } }),
   closeEvent: () => set({ eventDialog: { open: false } }),
   openTask: (opts) => set({ taskDialog: { open: true, ...opts } }),

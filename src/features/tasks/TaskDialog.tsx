@@ -8,9 +8,9 @@ import { Chip } from '@/components/ui/misc';
 import { TaskCheck } from '@/components/ui/TaskCheck';
 import { useCategories, useTaskMutations } from '@/hooks/useData';
 import { useUi } from '@/stores/uiStore';
-import { firstError, taskSchema } from '@/schemas';
-import type { NewTask, Priority, RecurrencePreset, Subtask, Task, TaskStatus } from '@/types/domain';
-import { PRIORITY_META, RECURRENCE_LABEL, TASK_STATUS_LABEL } from '@/lib/constants';
+import { firstError, taskSchema } from '@shared/schemas';
+import type { NewTask, Priority, RecurrencePreset, Subtask, Task, TaskStatus } from '@shared/types';
+import { PRIORITY_META, RECURRENCE_LABEL, TASK_STATUS_LABEL } from '@shared/constants';
 import { uid } from '@/lib/utils/cn';
 
 interface FormState {
@@ -23,6 +23,7 @@ interface FormState {
   tags: string[];
   estimatedMinutes: string;
   recurrence: RecurrencePreset;
+  seriesId: string | null;
   subtasks: Subtask[];
 }
 
@@ -37,12 +38,16 @@ function fromTask(src: Partial<NewTask>): FormState {
     tags: src.tags ?? [],
     estimatedMinutes: src.estimatedMinutes ? String(src.estimatedMinutes) : '',
     recurrence: src.recurrence ?? 'none',
+    seriesId: src.seriesId ?? null,
     subtasks: src.subtasks ?? [],
   };
 }
 
-function toNewTask(f: FormState): NewTask {
+function toNewTask(f: FormState, pendingTag: string): NewTask {
   const est = Number.parseInt(f.estimatedMinutes, 10);
+  // Una etiqueta escrita pero sin confirmar con Intro también se guarda.
+  const extra = pendingTag.trim().replace(/^#/, '');
+  const tags = extra && !f.tags.includes(extra) ? [...f.tags, extra] : f.tags;
   return {
     title: f.title.trim(),
     notes: f.notes.trim() || null,
@@ -50,9 +55,11 @@ function toNewTask(f: FormState): NewTask {
     priority: f.priority,
     status: f.status,
     categoryId: f.categoryId || null,
-    tags: f.tags,
+    tags,
     estimatedMinutes: Number.isFinite(est) && est > 0 ? est : null,
     recurrence: f.recurrence,
+    // Toda tarea recurrente pertenece a una serie: así sus repeticiones no se duplican.
+    seriesId: f.recurrence !== 'none' ? (f.seriesId ?? uid()) : f.seriesId,
     subtasks: f.subtasks.filter((s) => s.title.trim()),
   };
 }
@@ -112,7 +119,7 @@ export function TaskDialog({
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    const input = toNewTask(form);
+    const input = toNewTask(form, tagInput);
     const parsed = taskSchema.safeParse(input);
     if (!parsed.success) {
       setError(firstError(parsed.error));
@@ -162,9 +169,8 @@ export function TaskDialog({
   function scheduleBlock() {
     if (!task) return;
     const minutes = Math.min(task.estimatedMinutes ?? 60, 180);
-    const start = new Date();
-    start.setSeconds(0, 0);
-    start.setMinutes(Math.ceil((start.getMinutes() + 1) / 30) * 30);
+    const step = 30 * 60000;
+    const start = new Date(Math.ceil((Date.now() + 60000) / step) * step);
     const end = new Date(start.getTime() + minutes * 60000);
     onClose();
     openEvent({

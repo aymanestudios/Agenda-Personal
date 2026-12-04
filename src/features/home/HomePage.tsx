@@ -23,11 +23,12 @@ import { useUi } from '@/stores/uiStore';
 import { AnimatedNumber, Card, CardTitle, EmptyState, ErrorState, ProgressRing, Skeleton, Stagger, StaggerItem } from '@/components/ui/misc';
 import { Button } from '@/components/ui/Button';
 import { TaskItem } from '@/features/tasks/TaskItem';
-import { buildDailySummary } from '@/lib/summary/dailySummary';
-import { capitalize, fmtDayLong, fmtRange, fmtTime, fmtWeekdayShort } from '@/lib/time/format';
-import { formatCountdown, formatMinutes } from '@/lib/time/duration';
+import { buildDailySummary } from '@shared/summary/dailySummary';
+import { capitalize, fmtKeyLong, fmtKeyWeekday, fmtRange, fmtTime } from '@/lib/time/format';
+import { diffDaysBetweenKeys } from '@shared/time/dateKeys';
+import { formatCountdown, formatMinutes } from '@shared/time/duration';
 import { isSpeechSynthesisSupported, speak } from '@/lib/voice/speech';
-import { PALETTE } from '@/lib/constants';
+import { PALETTE } from '@shared/constants';
 import { cn, tint } from '@/lib/utils/cn';
 
 export function HomePage() {
@@ -49,12 +50,9 @@ export function HomePage() {
     eventCount: t.agenda.length,
     pendingTasks: t.todayTasks.length,
     nextEventTitle: t.next?.event.title ?? null,
-    nextEventTime: t.next ? fmtTime(t.next.start) : null,
+    nextEventTime: t.next ? fmtTime(t.next.start, t.tz) : null,
     freeMinutes: t.freeMinutes,
-    importantSoon: t.important.map((i) => ({
-      title: i.title,
-      daysAway: Math.round((new Date(i.at).setHours(0, 0, 0, 0) - t.today.getTime()) / 86400000),
-    })),
+    importantSoon: t.important.map((i) => ({ title: i.title, daysAway: diffDaysBetweenKeys(t.todayKey, i.dateKey) })),
     period: t.period,
     completedToday: t.completedToday.length,
   });
@@ -73,7 +71,7 @@ export function HomePage() {
           <div className="min-w-0">
             <p className="flex items-center gap-2 text-sm font-semibold text-muted">
               <PeriodIcon className="size-4" aria-hidden />
-              {capitalize(fmtDayLong(t.now))}
+              {capitalize(fmtKeyLong(t.todayKey))}
             </p>
             <h1 className="mt-2 text-3xl font-extrabold tracking-tight sm:text-4xl">{t.greeting}</h1>
             <p className="mt-2 max-w-xl text-[15px] text-muted">
@@ -99,15 +97,16 @@ export function HomePage() {
               type="button"
               onClick={() => navigate(`/calendario?date=${d.key}`)}
               className={cn(
-                'flex flex-col items-center gap-1 rounded-2xl py-2 text-xs font-semibold transition-colors',
+                'flex min-h-16 flex-col items-center justify-center gap-1 rounded-2xl py-2 text-[11px] font-semibold transition-colors',
                 d.isToday
                   ? 'bg-lavender-600 text-white shadow-[0_8px_20px_-8px_rgb(101_83_199/0.8)]'
                   : 'bg-surface/60 text-muted hover:bg-surface hover:text-fg',
               )}
-              aria-label={`Ver ${fmtDayLong(d.day)}`}
+              aria-label={`Ver ${fmtKeyLong(d.key)}`}
+              aria-current={d.isToday ? 'date' : undefined}
             >
-              <span className="uppercase">{fmtWeekdayShort(d.day)}</span>
-              <span className={cn('text-base font-extrabold', !d.isToday && 'text-fg')}>{d.day.getDate()}</span>
+              <span>{fmtKeyWeekday(d.key)}</span>
+              <span className={cn('text-base font-extrabold', !d.isToday && 'text-fg')}>{Number(d.key.slice(8))}</span>
               <span className="flex h-1.5 gap-0.5" aria-hidden>
                 {Array.from({ length: Math.min(3, d.events + d.tasks) }).map((_, i) => (
                   <span key={i} className={cn('size-1.5 rounded-full', d.isToday ? 'bg-white/80' : 'bg-lavender-400')} />
@@ -202,7 +201,7 @@ export function HomePage() {
                     const isNow = item.start <= t.now && item.end > t.now;
                     const past = item.end <= t.now;
                     return (
-                      <li key={`${item.event.id}-${item.start.getTime()}`} className={cn('relative pb-4 last:pb-0', past && 'opacity-55')}>
+                      <li key={item.key} className={cn('relative pb-4 last:pb-0', past && 'opacity-55')}>
                         <span
                           className={cn('absolute -left-[27px] top-1.5 size-3 rounded-full ring-4 ring-surface', isNow && 'animate-pulse')}
                           style={{ background: color }}
@@ -215,7 +214,7 @@ export function HomePage() {
                           style={isNow ? { background: tint(color, 16) } : undefined}
                         >
                           <p className="text-xs font-semibold text-muted">
-                            {fmtRange(item.start, item.end, item.event.allDay)}
+                            {fmtRange(item.start, item.end, item.event.allDay, t.tz)}
                             {isNow && <span className="ml-2 font-bold text-accent">· Ahora</span>}
                           </p>
                           <p className="font-semibold">{item.event.title}</p>
@@ -257,7 +256,7 @@ export function HomePage() {
                     <li key={i.id} className="flex items-center justify-between gap-3 rounded-xl bg-surface-2/60 px-3 py-2.5">
                       <span className="min-w-0 truncate text-sm font-semibold">{i.title}</span>
                       <span className="shrink-0 rounded-full bg-coral-100 px-2 py-0.5 text-xs font-bold text-coral-700 dark:bg-coral-700/30 dark:text-coral-100">
-                        {i.kind === 'task' ? dueCountdown(i.at, t.today) : formatCountdown(i.at.getTime() - t.now.getTime())}
+                        {i.kind === 'task' ? dueCountdown(i.dateKey, t.todayKey) : formatCountdown(i.at.getTime() - t.now.getTime())}
                       </span>
                     </li>
                   ))}
@@ -300,8 +299,8 @@ function headline(t: TodayData): string {
   return `Hoy: ${parts.join(' · ')}.`;
 }
 
-function dueCountdown(at: Date, today: Date): string {
-  const days = Math.round((new Date(at).setHours(0, 0, 0, 0) - today.getTime()) / 86400000);
+function dueCountdown(dateKey: string, todayKey: string): string {
+  const days = diffDaysBetweenKeys(todayKey, dateKey);
   return days <= 0 ? 'hoy' : days === 1 ? 'mañana' : `en ${days} días`;
 }
 
@@ -343,7 +342,7 @@ function NextUp({
           <p className="text-xs font-bold uppercase tracking-wider text-muted">{isNow ? 'Ahora mismo' : 'Siguiente compromiso'}</p>
           <p className="mt-1 truncate text-xl font-extrabold tracking-tight sm:text-2xl">{focus.event.title}</p>
           <p className="mt-1 text-sm font-medium text-muted">
-            {fmtRange(focus.start, focus.end, false)}
+            {fmtRange(focus.start, focus.end, false, t.tz)}
             {focus.event.location && ` · ${focus.event.location}`}
           </p>
         </div>
@@ -367,7 +366,7 @@ function NextUp({
       )}
       {isNow && t.next && (
         <p className="mt-3 text-xs font-semibold text-muted">
-          Después: {t.next.event.title} a las {fmtTime(t.next.start)}
+          Después: {t.next.event.title} a las {fmtTime(t.next.start, t.tz)}
         </p>
       )}
     </motion.div>

@@ -1,67 +1,69 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { Session, User } from '@supabase/supabase-js';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import { useQueryClient } from '@tanstack/react-query';
-import { supabase } from '@/data/supabaseClient';
-
-interface AuthContextValue {
-  mode: 'local' | 'supabase';
-  session: Session | null;
-  user: User | null;
-  loading: boolean;
-  signOut: () => Promise<void>;
-}
-
-const AuthContext = createContext<AuthContextValue | null>(null);
+import { getSupabase } from '@/data/supabaseClient';
+import { AuthContext, type AuthContextValue } from './authContext';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
+  const supabaseMode = getSupabase() !== null;
   const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(Boolean(supabase));
+  const [loading, setLoading] = useState(supabaseMode);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const lastUserId = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!supabase) return;
+    const clientPromise = getSupabase();
+    if (!clientPromise) return;
     let active = true;
-    void supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
-      setSession(data.session);
-      lastUserId.current = data.session?.user.id ?? null;
-      setLoading(false);
-    });
-    const { data } = supabase.auth.onAuthStateChange((_event, next) => {
-      setSession(next);
-      // Al cambiar de usuario, nunca reutilizamos datos en caché de otra cuenta.
-      const id = next?.user.id ?? null;
-      if (id !== lastUserId.current) {
-        lastUserId.current = id;
-        qc.clear();
-      }
-    });
+    let unsubscribe: (() => void) | undefined;
+
+    clientPromise
+      .then(async (sb) => {
+        const { data, error } = await sb.auth.getSession();
+        if (!active) return;
+        if (error) setConnectionError('No se pudo comprobar tu sesión. Revisa tu conexión.');
+        setSession(data.session);
+        lastUserId.current = data.session?.user.id ?? null;
+        setLoading(false);
+        const sub = sb.auth.onAuthStateChange((_event, next) => {
+          setSession(next);
+          // Al cambiar de usuario, nunca reutilizamos datos en caché de otra cuenta.
+          const id = next?.user.id ?? null;
+          if (id !== lastUserId.current) {
+            lastUserId.current = id;
+            qc.clear();
+          }
+        });
+        unsubscribe = () => sub.data.subscription.unsubscribe();
+      })
+      .catch(() => {
+        if (!active) return;
+        setConnectionError('No se pudo cargar el módulo de conexión. Recarga la página.');
+        setLoading(false);
+      });
+
     return () => {
       active = false;
-      data.subscription.unsubscribe();
+      unsubscribe?.();
     };
   }, [qc]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
-      mode: supabase ? 'supabase' : 'local',
+      mode: supabaseMode ? 'supabase' : 'local',
       session,
       user: session?.user ?? null,
       loading,
+      connectionError,
       signOut: async () => {
-        if (supabase) await supabase.auth.signOut();
+        const sb = await getSupabase();
+        if (sb) await sb.auth.signOut();
         qc.clear();
       },
     }),
-    [session, loading, qc],
+    [supabaseMode, session, loading, connectionError, qc],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
-}
-
-export function useAuth(): AuthContextValue {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth debe usarse dentro de <AuthProvider>');
-  return ctx;
 }

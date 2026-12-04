@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { useUi, type Toast } from '@/stores/uiStore';
-import { PALETTE } from '@/lib/constants';
+import { PALETTE } from '@shared/constants';
 
 const toneIcon: Record<Toast['tone'], typeof Info> = {
   info: Info,

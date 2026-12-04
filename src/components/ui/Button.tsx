@@ -26,7 +26,7 @@ const sizes: Record<Size, string> = {
   sm: 'h-9 px-3 text-sm gap-1.5 rounded-xl',
   md: 'h-11 px-4 text-sm gap-2 rounded-2xl',
   lg: 'h-12 px-5 text-base gap-2 rounded-2xl',
-  icon: 'size-10 rounded-xl',
+  icon: 'size-11 rounded-xl', // 44 px: tamaño táctil mínimo recomendado
 };
 
 export function Button({

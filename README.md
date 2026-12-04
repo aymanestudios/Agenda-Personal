@@ -15,20 +15,25 @@ Abre http://localhost:5173. Sin configurar nada, Kairos arranca en **Modo local*
 
 ## Conectar Supabase (sincronización y cuentas)
 
-1. Crea un proyecto en https://supabase.com.
-2. **SQL Editor** → pega y ejecuta `supabase/migrations/20261126000000_initial_schema.sql`
-   (o con la CLI: `supabase link` + `supabase db push`).
-3. **Project Settings → API** → copia `Project URL` y `anon public key`.
-4. Copia `.env.example` como `.env.local` y rellena:
+1. Crea un proyecto en https://supabase.com (p. ej. `kairos-dev`, región Europa). Guarda la contraseña de la base de datos.
+2. **SQL Editor → New query**: pega y ejecuta, en este orden:
+   1. `supabase/migrations/20261126000000_initial_schema.sql`
+   2. `supabase/migrations/20261204000000_phase15_hardening.sql`
+3. **Verifica la seguridad**: pega y ejecuta `supabase/tests/rls_isolation.sql`. Debe salir
+   `RLS OK · 20 comprobaciones superadas`. (Crea dos usuarios de prueba y lo deshace todo al terminar.)
+4. **Project Settings → API**: copia `Project URL` y la clave `anon public`.
+5. Crea `.env.local` (a partir de `.env.example`):
    ```
    VITE_SUPABASE_URL=https://xxxx.supabase.co
    VITE_SUPABASE_ANON_KEY=eyJ...
    ```
-5. **Authentication → URL Configuration**: añade `http://localhost:5173` y tu dominio de producción en *Redirect URLs*.
-6. Reinicia `npm run dev`. Ahora verás la pantalla de acceso.
+6. **Authentication → URL Configuration**: añade `http://localhost:5173` (y tu dominio de producción) en *Site URL / Redirect URLs*.
+   **Authentication → Providers → Email**: contraseña mínima de 8 caracteres.
+7. Reinicia `npm run dev`: aparecerá la pantalla de acceso. Crea tu cuenta.
+8. Si tenías datos en Modo local: **Ajustes → Datos de este navegador → Revisar e importar** (vista previa, sin duplicados, sin borrar lo local).
 
-> La anon key es pública por diseño: la seguridad la garantizan las políticas RLS de la migración.
-> Los datos del modo local **no** se migran automáticamente; puedes exportarlos en Ajustes.
+> La anon key es pública por diseño: la seguridad la imponen las políticas RLS. **Nunca** pongas la `service_role` key en `.env.local` ni en el repositorio.
+> Para volver al Modo local basta con vaciar las dos variables.
 
 ## Scripts
 
@@ -40,8 +45,9 @@ Abre http://localhost:5173. Sin configurar nada, Kairos arranca en **Modo local*
 | `npm run typecheck` | TypeScript estricto |
 | `npm run lint` | ESLint |
 | `npm test` | Tests unitarios (Vitest) |
-| `npm run test:e2e` | Tests E2E (Playwright; la primera vez: `npx playwright install`) |
-| `npm run check` | Todo lo anterior seguido |
+| `npm run test:e2e` | Tests E2E (Playwright; la primera vez: `npm run test:e2e:install`) |
+| `npm run check` | Tipos + lint + tests + build |
+| `npm run check:all` | `check` + E2E |
 
 ## Despliegue (Render, sitio estático)
 

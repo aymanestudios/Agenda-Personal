@@ -1,72 +1,77 @@
 import { useMemo } from 'react';
-import { useEvents, useProfile, useTasks } from '@/hooks/useData';
+import { useEventsInRange, useProfileTz, useTasks } from '@/hooks/useData';
 import { useNow } from '@/hooks/useNow';
-import { defaultProfile } from '@/lib/constants';
-import { agendaBetween, agendaForDay, awakeWindow, freeSlotsForDay, plannedMinutesForDay } from '@/lib/time/agenda';
-import { addLocalDays, startOfLocalDay, toDateKey } from '@/lib/time/dateKeys';
-import { getDayPeriod, greetingFor } from '@/lib/time/dayPeriod';
-import { filterTasks, todayProgress } from '@/lib/tasks/filters';
-import { totalMinutes } from '@/lib/time/slots';
+import { agendaBetween, agendaForDay, awakeWindow, freeSlotsForDay, plannedMinutesForDay, queryRangeForDays } from '@shared/time/agenda';
+import { addDaysToKey, startOfWeekKey } from '@shared/time/dateKeys';
+import { dateKeyInZone, dayRangeInZone } from '@shared/time/zoned';
+import { getDayPeriod, greetingFor } from '@shared/time/dayPeriod';
+import { filterTasks, todayProgress } from '@shared/tasks/filters';
+import { totalMinutes } from '@shared/time/slots';
 
-/** Todo lo que necesita la pantalla de inicio, calculado localmente (sin IA). */
+/** Todo lo que necesita la pantalla de inicio, calculado localmente (sin IA) en la zona del perfil. */
 export function useToday() {
   const now = useNow(30_000);
-  const events = useEvents();
+  const { profile, tz } = useProfileTz();
+  const todayKey = dateKeyInZone(now, tz);
+  const weekStartKey = startOfWeekKey(todayKey, profile.weekStartsOn);
+  const horizonKey = addDaysToKey(todayKey, 15);
+
+  // Una sola consulta: desde el inicio de la semana hasta dentro de 15 días.
+  const range = useMemo(
+    () => queryRangeForDays(weekStartKey < todayKey ? weekStartKey : todayKey, horizonKey, tz, 0),
+    [weekStartKey, todayKey, horizonKey, tz],
+  );
+  const events = useEventsInRange(range.from, range.to);
   const tasks = useTasks();
-  const profileQ = useProfile();
-  const profile = profileQ.data ?? defaultProfile();
 
   const data = useMemo(() => {
     const evs = events.data ?? [];
     const tks = tasks.data ?? [];
-    const today = startOfLocalDay(now);
-    const todayKey = toDateKey(now);
-    const period = getDayPeriod(now);
+    const period = getDayPeriod(now, tz);
 
-    const agenda = agendaForDay(evs, today);
+    const agenda = agendaForDay(evs, todayKey, tz);
     const timed = agenda.filter((i) => !i.event.allDay);
     const current = timed.find((i) => i.start <= now && i.end > now) ?? null;
-    const upcoming = agendaBetween(evs, now, addLocalDays(today, 8)).filter((i) => !i.event.allDay && i.start > now);
+    const upcoming = agendaBetween(evs, now, dayRangeInZone(addDaysToKey(todayKey, 7), tz).end, tz).filter(
+      (i) => !i.event.allDay && i.start > now,
+    );
     const next = upcoming[0] ?? null;
 
-    const free = freeSlotsForDay(evs, today, profile, now, 15);
+    const free = freeSlotsForDay(evs, todayKey, profile, tz, now, 15);
     const freeMinutes = totalMinutes(free);
-    const awake = awakeWindow(today, profile, now);
-    const plannedMinutes = plannedMinutesForDay(evs, today);
+    const awake = awakeWindow(todayKey, profile, tz, now);
+    const plannedMinutes = plannedMinutesForDay(evs, todayKey, tz);
 
     const todayTasks = filterTasks(tks, 'today', todayKey);
     const overdue = filterTasks(tks, 'overdue', todayKey);
     const progress = todayProgress(tks, todayKey);
     const completedToday = tks.filter(
-      (t) => t.status === 'completed' && t.completedAt && toDateKey(new Date(t.completedAt)) === todayKey,
+      (t) => t.status === 'completed' && t.completedAt && dateKeyInZone(new Date(t.completedAt), tz) === todayKey,
     );
 
-    // Compromisos importantes cercanos (eventos de prioridad alta/urgente y tareas urgentes) en 14 días.
-    const horizon = addLocalDays(today, 15);
-    const importantEvents = agendaBetween(evs, now, horizon)
+    // Compromisos importantes cercanos (eventos de prioridad alta/urgente y tareas importantes) en 14 días.
+    const importantEvents = agendaBetween(evs, now, dayRangeInZone(horizonKey, tz).start, tz)
       .filter((i) => i.event.priority === 'high' || i.event.priority === 'urgent')
-      .map((i) => ({ id: `e-${i.event.id}-${i.start.getTime()}`, title: i.event.title, at: i.start, kind: 'event' as const }));
+      .map((i) => ({ id: `e-${i.key}`, title: i.event.title, dateKey: dateKeyInZone(i.start, tz), at: i.start, kind: 'event' as const }));
     const importantTasks = tks
       .filter((t) => t.status !== 'completed' && t.status !== 'cancelled' && t.dueDate && (t.priority === 'urgent' || t.priority === 'high'))
-      .filter((t) => (t.dueDate ?? '') >= todayKey && (t.dueDate ?? '') < toDateKey(horizon))
-      .map((t) => ({ id: `t-${t.id}`, title: t.title, at: new Date(`${t.dueDate}T23:59:00`), kind: 'task' as const }));
+      .filter((t) => (t.dueDate ?? '') >= todayKey && (t.dueDate ?? '') < horizonKey)
+      .map((t) => ({ id: `t-${t.id}`, title: t.title, dateKey: t.dueDate as string, at: dayRangeInZone(t.dueDate as string, tz).end, kind: 'task' as const }));
     const important = [...importantEvents, ...importantTasks].sort((a, b) => a.at.getTime() - b.at.getTime()).slice(0, 4);
 
     const week = Array.from({ length: 7 }, (_, i) => {
-      const day = addLocalDays(today, i - ((today.getDay() - profile.weekStartsOn + 7) % 7));
-      const key = toDateKey(day);
+      const key = addDaysToKey(weekStartKey, i);
       return {
-        day,
         key,
         isToday: key === todayKey,
-        events: agendaForDay(evs, day).length,
+        events: agendaForDay(evs, key, tz).length,
         tasks: tks.filter((t) => t.dueDate === key && t.status !== 'cancelled').length,
       };
     });
 
     return {
       now,
-      today,
+      tz,
       todayKey,
       period,
       greeting: greetingFor(period, profile.displayName),
@@ -83,7 +88,7 @@ export function useToday() {
       important,
       week,
     };
-  }, [events.data, tasks.data, profile, now]);
+  }, [events.data, tasks.data, profile, tz, now, todayKey, weekStartKey, horizonKey]);
 
   return {
     ...data,

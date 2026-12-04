@@ -7,6 +7,7 @@ import { QuickCreate } from './QuickCreate';
 import { Celebration, PwaUpdater, Toaster } from './Overlays';
 import { DialogHost } from '@/features/DialogHost';
 import { useApplyTheme } from '@/hooks/useTheme';
+import { cn } from '@/lib/utils/cn';
 
 export function AppShell() {
   const dark = useApplyTheme();
@@ -22,7 +23,17 @@ export function AppShell() {
         Saltar al contenido
       </a>
       <Sidebar dark={dark} />
-      <main id="contenido" className="min-w-0 flex-1 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-safe lg:pb-0">
+      {/* Espacio inferior = barra de navegación + botón flotante: el último elemento nunca queda tapado. */}
+      {/* En el calendario (pantalla completa, sin botón flotante en móvil) basta con el hueco de la barra. */}
+      <main
+        id="contenido"
+        className={cn(
+          'min-w-0 flex-1 pt-safe',
+          location.pathname.startsWith('/calendario')
+            ? 'pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-0'
+            : 'pb-[calc(10rem+env(safe-area-inset-bottom))] lg:pb-28',
+        )}
+      >
         <AnimatePresence mode="wait" initial={false}>
           <motion.div
             key={location.pathname}
