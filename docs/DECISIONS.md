@@ -26,9 +26,13 @@
 ## Fase 2
 21. **Proveedor de IA con `fetch` + SSE, sin SDK**: menos dependencias, funciona igual en Deno y en Node, y se prueba con `fetch` simulado. La interfaz `AiProvider` (`shared/ai/provider.ts`) permite cambiar de proveedor sin tocar herramientas ni UI.
 22. **El agente vive en `shared/ai`** (puro, con tests) y la Edge Function solo lo conecta con Supabase y Anthropic. `scripts/sync-shared.mjs` copia `/shared` a la función antes de desplegar.
-23. **La función actúa como el usuario** (JWT + anon key): RLS en cada consulta. El consumo se registra con una RPC `SECURITY DEFINER` que toma el usuario de `auth.uid()`. Nunca service role.
+23. **La función actúa como el usuario** (JWT + anon key): RLS en cada consulta de datos personales. *(Revisado en ADR 29: el consumo y la reserva usan service_role, solo en tres funciones.)*
 24. **Confirmaciones decididas por el servidor**, no por el modelo: borrar, series, eventos fijos antiguos, conflictos, planes y más de 5 escrituras por petición. Se confirman con el `actionId` sin llamar al modelo (coste 0) y se recalculan los conflictos al aceptar.
 25. **Ids deterministas por petición** (`uuidFromKey`): reintentar no duplica.
 26. **Haiku 5.5 por defecto**, Sonnet 5.5 solo para planificar o peticiones largas; Opus desactivado salvo `KAIROS_ALLOW_ADVANCED`. Prompt de sistema + herramientas en caché.
 27. **La IA no calcula huecos ni fechas**: el servidor le da una tira de 15 días y herramientas deterministas (`planBlocks`, `freeSlotsForDay`).
 28. **Tarjetas como datos validados (Zod)**, nunca HTML generado por el modelo.
+29. **Consumo y límites solo desde el servidor** (`ai_gate`, `ai_record_usage_svc`, `ai_end_svc`, EXECUTE solo para `service_role`). Con un presupuesto global compartido, dejar que el cliente registre o libere consumo permitiría falsearlo. El cliente de service_role no toca ninguna tabla de datos personales.
+30. **Puerta atómica con reserva**: un `pg_advisory_xact_lock` global serializa la comprobación de límites y reserva el cupo de cada petición; así N peticiones simultáneas no pueden superar el presupuesto global. Las reservas caducan a los 150 s si la función muere.
+31. **Tope por petición dentro del bucle del agente**: se estima la siguiente llamada (×1,3 la anterior) y no se hace si no cabe. Coste conservador para modelos sin tarifa.
+32. **Historial de acciones inmutable** (trigger): una propuesta confirmada es exactamente la que vio el usuario.

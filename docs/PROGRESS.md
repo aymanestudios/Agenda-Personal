@@ -1,6 +1,43 @@
 # Progreso
 
-## Fase 2 — Kairos AI (04/12/2026) · en curso
+## Fase 2 — Cierre y endurecimiento (04/12/2026)
+
+### Verificado en real
+| Prueba | Resultado |
+| --- | --- |
+| Edge Function `assistant` desplegada en Supabase (AgendaPersonal) | ✅ «Deployed Functions … assistant» |
+| Clave de Anthropic como *secret* del servidor (nunca en el cliente ni en Git) | ✅ |
+| Login con cuenta real + evento y tarea que sobreviven a recargar | ✅ (probado en Chrome) |
+| Conversación real: «¿Qué me queda por hoy?» responde con el evento y la tarea | ✅ (Anthropic real, autorizado) |
+
+### Seguridad del consumo (migración `20261206000000_ai_budget_hardening.sql`)
+| Problema encontrado | Corrección |
+| --- | --- |
+| `ai_record_usage`, `ai_begin`, `ai_end` eran ejecutables por **cualquier usuario** vía `rpc()`: se podía falsear consumo o liberar el bloqueo | Eliminadas. Nuevas `ai_gate`, `ai_record_usage_svc`, `ai_end_svc` **solo para `service_role`** (EXECUTE retirado a `anon`/`authenticated`). |
+| Límites comprobados en pasos separados (carrera entre peticiones simultáneas) | `ai_gate` atómica con `pg_advisory_xact_lock`: ritmo, límite diario, presupuesto del usuario, **presupuesto global mensual y diario**, una petición a la vez y **reserva del cupo**. |
+| Sin límite global de la app | `KAIROS_GLOBAL_MONTHLY_BUDGET_USD` (10 $) y `KAIROS_GLOBAL_DAILY_BUDGET_USD` (2 $). Las reservas en curso cuentan. |
+| El bucle del agente podía encadenar llamadas sin mirar el gasto | Tope por petición (`KAIROS_REQUEST_BUDGET_USD`, 0,05 $, recortado a lo que quede): antes de cada llamada se comprueba que la siguiente cabe. El consumo se anota **tras cada llamada**; si no se puede anotar, se detiene. |
+| Un modelo sin tarifa contaba como gratis | Tarifa conservadora (por encima de Opus). |
+| Acciones del asistente modificables tras proponerlas | Trigger: lo propuesto es inmutable y los estados solo avanzan (`proposed → applied/rejected/failed`, `applied → undone/failed`). |
+| Límite individual sin tope | `ai_monthly_limit_usd ≤ 1000`. |
+| Hueco libre empezaba a las 19:58 | La ventana «desde ahora» se redondea hacia arriba a 15 min (20:00). |
+
+### Resultados
+| Prueba | Dónde | Resultado |
+| --- | --- | --- |
+| 100 tests (5 nuevos de presupuesto del agente, 7 de redondeo) | Entorno de Claude, UTC/Madrid/NY/Tokio | ✅ 100/100 |
+| 4 migraciones + `rls_isolation` + `ai_isolation` + **`ai_budget`** | PostgreSQL 16 local | ✅ 20/20 · 9/9 · 22/22 (y falla si se reabre un permiso) |
+| Tipos de `shared/` y de la Edge Function | `tsc` estricto | ✅ |
+| `e2e/assistant.spec.ts` (4 tests, red simulada: SSE, continuidad, confirmación, límites) | Tu equipo | ⏳ `npm run test:e2e` |
+| `npm run check:all` | Tu equipo | ⏳ |
+| Migración 4 en Supabase real + redespliegue + `ai_budget.sql` | Supabase real | ⏳ |
+
+### Pendiente (no bloquea)
+- Resumen automático de conversaciones largas (ahora: últimos 12 mensajes).
+- Pruebas en dispositivos reales (iPhone/Android).
+- Probar en real: modificar tarea por chat, conflicto con confirmación, deshacer (cubierto con tests simulados).
+
+## Fase 2 — Kairos AI (04/12/2026)
 
 ### Bloques
 | Bloque | Estado |
@@ -35,7 +72,6 @@ bucles · cancelación · proveedor caído · streaming SSE · errores HTTP sin 
 - `propose_daily_plan` y reorganización avanzada → Fase 4.
 - Editar una sola ocurrencia de una serie (se cambia la serie entera, con confirmación).
 - La función recarga todas las tareas en cada consulta de tareas (suficiente para uso personal).
-- E2E del chat con red simulada (solo hay E2E del Modo local).
 
 ## Fase 1.5 — Estabilización y preparación para la IA (04/12/2026)
 

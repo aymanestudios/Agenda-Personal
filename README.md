@@ -50,7 +50,7 @@ El asistente vive en una Edge Function de Supabase (`supabase/functions/assistan
    npx supabase secrets set ANTHROPIC_API_KEY=sk-ant-...
    npm run fn:deploy
    ```
-   Opcional: `KAIROS_MONTHLY_BUDGET_USD` (5), `KAIROS_DAILY_REQUESTS` (150), `KAIROS_REQUESTS_PER_MINUTE` (10),
+   Opcional: `KAIROS_GLOBAL_MONTHLY_BUDGET_USD` (10, toda la app), `KAIROS_GLOBAL_DAILY_BUDGET_USD` (2), `KAIROS_REQUEST_BUDGET_USD` (0,05 por petición), `KAIROS_MONTHLY_BUDGET_USD` (5 por usuario), `KAIROS_DAILY_REQUESTS` (150), `KAIROS_REQUESTS_PER_MINUTE` (10),
    `KAIROS_MODEL_FAST/BALANCED/ADVANCED`, `KAIROS_ALLOWED_ORIGINS` (tu dominio de producción, separado por comas).
 4. En la app: **Ajustes → Kairos AI → Activar** y, si quieres, fija tu límite mensual.
 

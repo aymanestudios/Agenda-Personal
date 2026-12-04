@@ -2,7 +2,7 @@ import type { CalendarEvent, Interval, Profile } from '../types.ts';
 import { occurrencesBetween } from './recurrence.ts';
 import { addDaysToKey } from './dateKeys.ts';
 import { dayRangeInZone, instantAt } from './zoned.ts';
-import { computeFreeSlots, totalMinutes } from './slots.ts';
+import { computeFreeSlots, roundUpToMinutes, totalMinutes } from './slots.ts';
 
 export interface AgendaItem {
   event: CalendarEvent;
@@ -43,7 +43,10 @@ export function awakeWindow(
   let end = instantAt(dateKey, profile.sleepTime, tz);
   if (end <= start) end = instantAt(addDaysToKey(dateKey, 1), profile.sleepTime, tz); // se acuesta tras medianoche
   if (now >= end) return { start: end, end };
-  return { start: now > start ? now : start, end };
+  if (now <= start) return { start, end };
+  // Empieza «ahora», pero en una hora redonda (19:58 → 20:00): es la que se propone al crear un evento en un hueco.
+  const from = roundUpToMinutes(now, 15);
+  return from >= end ? { start: end, end } : { start: from, end };
 }
 
 export function freeSlotsForDay(

@@ -5,13 +5,16 @@
 // POST { type: 'undo', actionId }                                → JSON   (sin coste de IA)
 //
 // Seguridad: JWT obligatorio · el cliente de Supabase actúa COMO EL USUARIO (RLS en cada consulta)
-// · la clave de Anthropic solo existe aquí (secret) · rate limit persistente · límite diario y de
-// gasto ANTES de llamar al proveedor · una petición a la vez · errores sin datos privados.
+// · la clave de Anthropic solo existe aquí (secret) · errores sin datos privados.
+// Consumo: ai_gate (atómica, solo service_role) comprueba ritmo, límite diario, presupuesto del usuario y
+// presupuesto GLOBAL de la app y RESERVA el cupo de la petición; el consumo se registra tras cada llamada
+// al modelo y el bucle del agente se detiene si la siguiente no cabe en el cupo. El cliente de service_role
+// se usa SOLO para esas tres funciones (ai_gate, ai_record_usage_svc, ai_end_svc), nunca para datos personales.
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { HttpError, bearerToken, errorResponse, json, readJsonBody } from '../_shared/http.ts';
 import { createSupabaseRepository } from '../_shared/core/data/supabaseRepository.ts';
-import { runAgent, trimHistory, MAX_USER_CHARS, type AgentEvent } from '../_shared/core/ai/agent.ts';
+import { runAgent, trimHistory, MAX_USER_CHARS, type AgentEvent, type CallUsage } from '../_shared/core/ai/agent.ts';
 import { createAnthropicProvider } from '../_shared/core/ai/anthropic.ts';
 import { modelConfigFromEnv } from '../_shared/core/ai/models.ts';
 import { decideAction, undoAction, type ToolContext } from '../_shared/core/ai/tools.ts';
@@ -28,9 +31,14 @@ const num = (k: string, d: number) => {
   const v = Number(env(k));
   return Number.isFinite(v) && v > 0 ? v : d;
 };
-const SERVER_BUDGET_USD = num('KAIROS_MONTHLY_BUDGET_USD', 5);
+const SERVER_BUDGET_USD = num('KAIROS_MONTHLY_BUDGET_USD', 5); // tope por usuario y mes
+const GLOBAL_MONTHLY_USD = num('KAIROS_GLOBAL_MONTHLY_BUDGET_USD', 10); // tope de TODA la app por mes
+const GLOBAL_DAILY_USD = num('KAIROS_GLOBAL_DAILY_BUDGET_USD', 2); // tope de TODA la app por día
+const REQUEST_CAP_USD = num('KAIROS_REQUEST_BUDGET_USD', 0.05); // tope por petición
 const DAILY_REQUESTS = num('KAIROS_DAILY_REQUESTS', 150);
 const PER_MINUTE = num('KAIROS_REQUESTS_PER_MINUTE', 10);
+// Supabase la inyecta en todas las Edge Functions. KAIROS_SERVICE_KEY solo como alternativa manual.
+const SERVICE_KEY = env('SUPABASE_SERVICE_ROLE_KEY') || env('KAIROS_SERVICE_KEY') || '';
 
 const uuid = z.string().uuid();
 const bodySchema = z.discriminatedUnion('type', [
@@ -144,6 +152,64 @@ async function makeContext(sb: SupabaseClient, userId: string, conversationId: s
   };
 }
 
+// ---------- Presupuesto (solo service_role, solo estas funciones) ----------
+function adminClient(): SupabaseClient {
+  if (!SERVICE_KEY) throw new HttpError(500, 'misconfigured', 'Configuración del servidor incompleta');
+  return createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+}
+
+const GATE_ERRORS: Record<string, [number, string, string]> = {
+  rate_limited: [429, 'rate_limited', 'Vas muy rápido. Espera unos segundos.'],
+  busy: [409, 'busy', 'Kairos sigue con tu petición anterior.'],
+  daily_limit: [429, 'daily_limit', 'Has llegado al límite diario de peticiones al asistente.'],
+  budget_exceeded: [402, 'budget_exceeded', 'Has alcanzado tu límite de gasto mensual en IA. Puedes subirlo en Ajustes.'],
+  global_budget: [503, 'global_budget', 'El asistente está en pausa este mes por el límite de gasto de la aplicación.'],
+  global_daily: [503, 'global_daily', 'El asistente está en pausa hoy por el límite de gasto de la aplicación. Mañana volverá.'],
+};
+
+/** Comprueba todos los límites y reserva el cupo de la petición, de forma atómica. Devuelve el cupo (USD). */
+async function gate(admin: SupabaseClient, userId: string, requestId: string, userLimitUsd: number): Promise<number> {
+  const { data, error } = await admin.rpc('ai_gate', {
+    p_user: userId,
+    p_request_id: requestId,
+    p_per_minute: PER_MINUTE,
+    p_daily_requests: DAILY_REQUESTS,
+    p_user_limit_usd: userLimitUsd,
+    p_global_month_usd: GLOBAL_MONTHLY_USD,
+    p_global_day_usd: GLOBAL_DAILY_USD,
+    p_request_cap_usd: REQUEST_CAP_USD,
+  });
+  if (error || !data) throw new HttpError(502, 'upstream', 'No se pudo comprobar el presupuesto');
+  const r = data as { ok: boolean; code?: string; allowanceUsd?: number };
+  if (!r.ok) {
+    const [status, code, message] = GATE_ERRORS[r.code ?? ''] ?? [503, 'unavailable', 'El asistente no está disponible ahora.'];
+    throw new HttpError(status, code, message);
+  }
+  return Number(r.allowanceUsd);
+}
+
+/** Registra el consumo de UNA llamada al modelo. Si no se puede anotar, la petición se detiene (no se gasta a ciegas). */
+async function recordUsage(admin: SupabaseClient, userId: string, requestId: string, c: CallUsage): Promise<void> {
+  const args = {
+    p_user: userId,
+    p_model: c.model,
+    p_tier: c.tier,
+    p_operation: c.operation,
+    p_input: c.usage.inputTokens,
+    p_output: c.usage.outputTokens,
+    p_cache_read: c.usage.cacheReadTokens,
+    p_cache_write: c.usage.cacheWriteTokens,
+    p_cost: c.costUsd,
+    p_request_id: requestId,
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { error } = await admin.rpc('ai_record_usage_svc', args);
+    if (!error) return;
+  }
+  console.error('usage_record_failed', requestId);
+  throw new HttpError(502, 'upstream', 'No se pudo registrar el consumo');
+}
+
 const sseLine = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 
 // ---------- Handler ----------
@@ -180,39 +246,32 @@ Deno.serve(async (req) => {
     // ---- Comprobaciones ANTES de gastar ----
     const { data: prof } = await sb.from('profiles').select('ai_enabled, ai_monthly_limit_usd').eq('id', userId).maybeSingle();
     if (!prof?.ai_enabled) throw new HttpError(403, 'ai_disabled', 'Activa el asistente en Ajustes para usarlo.');
-    if (!(await rpc<boolean>(sb, 'check_rate_limit', { p_bucket: 'ai_chat', p_limit: PER_MINUTE, p_window_seconds: 60 }))) {
-      throw new HttpError(429, 'rate_limited', 'Vas muy rápido. Espera unos segundos.');
-    }
-    if ((await rpc<number>(sb, 'ai_requests_today')) >= DAILY_REQUESTS) {
-      throw new HttpError(429, 'daily_limit', 'Has llegado al límite diario de peticiones al asistente.');
-    }
-    const userLimit = prof.ai_monthly_limit_usd == null ? SERVER_BUDGET_USD : Math.min(Number(prof.ai_monthly_limit_usd), SERVER_BUDGET_USD);
-    const spent = Number(await rpc<number>(sb, 'ai_spend_this_month'));
-    if (spent >= userLimit) throw new HttpError(402, 'budget_exceeded', 'Has alcanzado tu límite de gasto mensual en IA. Puedes subirlo en Ajustes.');
     const apiKey = env('ANTHROPIC_API_KEY');
     if (!apiKey) throw new HttpError(503, 'ai_not_configured', 'El asistente aún no está configurado en el servidor.');
-    if (!(await rpc<boolean>(sb, 'ai_begin', { p_request_id: body.requestId }))) {
-      throw new HttpError(409, 'busy', 'Kairos sigue con tu petición anterior.');
-    }
+    const userLimit = prof.ai_monthly_limit_usd == null ? SERVER_BUDGET_USD : Math.min(Number(prof.ai_monthly_limit_usd), SERVER_BUDGET_USD);
+    // Ritmo, límite diario, presupuesto del usuario y GLOBAL, una petición a la vez y reserva de cupo: todo en una operación atómica.
+    const admin = adminClient();
+    const allowanceUsd = await gate(admin, userId, body.requestId, userLimit);
+    let released = false;
+    const release = async () => {
+      if (released) return;
+      released = true;
+      await admin.rpc('ai_end_svc', { p_user: userId, p_request_id: body.requestId });
+    };
 
+    try {
     // ---- Conversación ----
     let conversationId = body.conversationId ?? null;
     if (conversationId) {
       const { data: conv } = await sb.from('conversations').select('id').eq('id', conversationId).maybeSingle();
-      if (!conv) {
-        await rpc(sb, 'ai_end', { p_request_id: body.requestId });
-        throw new HttpError(404, 'not_found', 'Esa conversación ya no existe.');
-      }
+      if (!conv) throw new HttpError(404, 'not_found', 'Esa conversación ya no existe.');
     } else {
       const { data: conv, error } = await sb
         .from('conversations')
         .insert({ user_id: userId, title: body.message.slice(0, 60) })
         .select('id')
         .single();
-      if (error || !conv) {
-        await rpc(sb, 'ai_end', { p_request_id: body.requestId });
-        throw new HttpError(502, 'upstream', 'No se pudo crear la conversación');
-      }
+      if (error || !conv) throw new HttpError(502, 'upstream', 'No se pudo crear la conversación');
       conversationId = conv.id as string;
     }
     const { data: past } = await sb
@@ -238,18 +297,9 @@ Deno.serve(async (req) => {
       content: [{ type: 'text', text: body.message }],
       created_at: new Date(baseTime).toISOString(),
     });
-    if (dupError) {
-      await rpc(sb, 'ai_end', { p_request_id: body.requestId });
-      throw new HttpError(409, 'duplicate', 'Esa petición ya se procesó. Revisa la conversación.');
-    }
+    if (dupError) throw new HttpError(409, 'duplicate', 'Esa petición ya se procesó. Revisa la conversación.');
 
-    let ctx: ToolContext;
-    try {
-      ctx = await makeContext(sb, userId, conversationId, body.requestId);
-    } catch (err) {
-      await sb.rpc('ai_end', { p_request_id: body.requestId });
-      throw err;
-    }
+    const ctx: ToolContext = await makeContext(sb, userId, conversationId, body.requestId);
     const provider = createAnthropicProvider(apiKey);
     const config = modelConfigFromEnv(env);
     const encoder = new TextEncoder();
@@ -266,77 +316,73 @@ Deno.serve(async (req) => {
           }
         };
         send('meta', { conversationId, requestId: body.requestId });
-        try {
-        const out = await runAgent({
-          message: body.message,
-          history,
-          summary: convRow?.summary ?? null,
-          ctx,
-          provider,
-          config,
-          signal: req.signal,
-          onEvent: (e: AgentEvent) => send(e.type, e),
-        });
-
-        // Consumo de cada llamada realizada (también si hubo error o cancelación a mitad).
         let cost = 0;
-        for (const c of out.calls) {
-          cost += c.costUsd ?? 0;
-          await sb.rpc('ai_record_usage', {
-            p_model: c.model,
-            p_tier: c.tier,
-            p_operation: out.toolsRun[0]?.name ?? 'chat',
-            p_input: c.usage.inputTokens,
-            p_output: c.usage.outputTokens,
-            p_cache_read: c.usage.cacheReadTokens,
-            p_cache_write: c.usage.cacheWriteTokens,
-            p_cost: c.costUsd ?? 0,
-            p_request_id: body.requestId,
+        try {
+          const out = await runAgent({
+            message: body.message,
+            history,
+            summary: convRow?.summary ?? null,
+            ctx,
+            provider,
+            config,
+            signal: req.signal,
+            budget: { maxUsd: allowanceUsd },
+            // El consumo se anota tras CADA llamada (también si luego hay error o cancelación).
+            onCall: async (c) => {
+              cost += c.costUsd;
+              await recordUsage(admin, userId, body.requestId, c);
+            },
+            onEvent: (e: AgentEvent) => send(e.type, e),
           });
-        }
-        // Historial: el resto de mensajes del turno (el del usuario ya está guardado). Las tarjetas van con el último.
-        const rest = out.newMessages.slice(1);
-        if (rest.length) {
-          await sb.from('conversation_messages').insert(
-            rest.map((m, i) => ({
-              user_id: userId,
-              conversation_id: conversationId,
-              role: m.role,
-              content: m.content,
-              cards: i === rest.length - 1 ? out.cards : null,
-              created_at: new Date(baseTime + i + 1).toISOString(),
-            })),
-          );
-        }
-        await sb.from('conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId);
-        await sb.rpc('ai_end', { p_request_id: body.requestId });
 
-        const invalidate = [...(out.touched.events ? ['events'] : []), ...(out.touched.tasks ? ['tasks'] : [])];
-        if (out.error && out.stopped !== 'aborted') {
-          send('error', {
-            code: out.error.code,
-            message: out.error.message,
-            done: out.toolsRun.filter((t) => t.ok).map((t) => t.name),
+          // Historial: el resto de mensajes del turno (el del usuario ya está guardado). Las tarjetas van con el último.
+          const rest = out.newMessages.slice(1);
+          if (rest.length) {
+            await sb.from('conversation_messages').insert(
+              rest.map((m, i) => ({
+                user_id: userId,
+                conversation_id: conversationId,
+                role: m.role,
+                content: m.content,
+                cards: i === rest.length - 1 ? out.cards : null,
+                created_at: new Date(baseTime + i + 1).toISOString(),
+              })),
+            );
+          }
+          await sb.from('conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId);
+
+          const invalidate = [...(out.touched.events ? ['events'] : []), ...(out.touched.tasks ? ['tasks'] : [])];
+          if (out.error && out.stopped !== 'aborted') {
+            send('error', {
+              code: out.error.code,
+              message: out.error.message,
+              done: out.toolsRun.filter((t) => t.ok).map((t) => t.name),
+            });
+          }
+          send('done', {
+            text: out.text,
+            stopped: out.stopped,
+            invalidate,
+            costUsd: Math.round(cost * 1e6) / 1e6,
+            model: out.calls.at(-1)?.model ?? null,
           });
-        }
-        send('done', {
-          text: out.text,
-          stopped: out.stopped,
-          invalidate,
-          costUsd: Math.round(cost * 1e6) / 1e6,
-          model: out.calls.at(-1)?.model ?? null,
-        });
         } catch {
           send('error', { code: 'internal', message: 'Error interno del asistente', done: [] });
-          await sb.rpc('ai_end', { p_request_id: body.requestId });
+        } finally {
+          // Libera siempre la reserva (si el aislado muere, caduca sola en el servidor).
+          await release().catch(() => {});
+          if (open) controller.close();
         }
-        if (open) controller.close();
       },
     });
 
     return new Response(stream, {
       headers: { ...headers, 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' },
     });
+    } catch (err) {
+      await release().catch(() => {});
+      throw err;
+    }
   } catch (err) {
     const res = errorResponse(err);
     for (const [k, v] of Object.entries(headers)) res.headers.set(k, v);

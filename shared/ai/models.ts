@@ -56,6 +56,22 @@ export function estimateCost(model: string, u: Usage): number | null {
   return Math.round((usd / 1_000_000) * 1e6) / 1e6;
 }
 
+/** Tarifa de seguridad para modelos sin precio conocido: por encima de la del modelo más caro, para que nunca cuenten como gratis. */
+const UNKNOWN_MODEL_PRICE: ModelPrice = { input: 6, output: 30, cacheWrite: 7.5, cacheRead: 0.6 };
+
+/**
+ * Como estimateCost, pero nunca devuelve null: un modelo sin tarifa (p. ej. cambiado por variable de entorno)
+ * se cuenta a una tarifa conservadora. Es la cifra que se registra y con la que se aplican los límites,
+ * así un modelo desconocido no puede saltarse el presupuesto.
+ */
+export function estimateCostConservative(model: string, u: Usage): number {
+  const known = estimateCost(model, u);
+  if (known !== null) return known;
+  const b = UNKNOWN_MODEL_PRICE;
+  const usd = u.inputTokens * b.input + u.outputTokens * b.output + u.cacheWriteTokens * b.cacheWrite + u.cacheReadTokens * b.cacheRead;
+  return Math.round((usd / 1_000_000) * 1e6) / 1e6;
+}
+
 const PLANNING = /\b(organiza|organízame|planifica|planifícame|distribuye|reparte|reorganiza|planning|horario de estudio|plan de estudio|semana completa)\b/i;
 
 /**

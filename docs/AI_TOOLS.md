@@ -5,13 +5,15 @@
 ```
 AssistantPage ──JWT──▶ Edge Function `assistant` (Deno)
   (SSE)                  1. POST ≤16 KB · JWT → auth.getUser · Zod del cuerpo
-                         2. ai_enabled · rate limit 10/min · límite diario · gasto del mes < límite · clave configurada
-                         3. ai_begin(requestId): una petición a la vez
+                         2. ai_enabled · clave configurada
+                         3. ai_gate (service_role, atómica): 10/min · 150/día · presupuesto usuario · presupuesto
+                            GLOBAL mes/día · una petición a la vez · reserva cupo (≤ 0,05 $ por petición)
                          4. Historial (12 mensajes, resultados recortados) + mensaje del usuario con id = requestId (dedupe)
                          5. runAgent (shared/ai/agent.ts)
                               ├─ AiProvider (anthropic.ts: fetch + SSE, caché en sistema y herramientas)
                               └─ runTool → Zod estricto → política de confirmación → executeOps → Repository (RLS)
-                         6. ai_record_usage por llamada · mensajes + tarjetas · ai_end
+                         6. ai_record_usage_svc tras CADA llamada · el bucle para si la siguiente no cabe en el cupo
+                            · mensajes + tarjetas · ai_end_svc (siempre, en finally)
                          ▼
                   eventos: meta · status (herramienta real) · text · card · tool_done · error · done(invalidate)
 ```

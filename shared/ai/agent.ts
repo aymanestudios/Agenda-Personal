@@ -3,7 +3,7 @@
 // proveedor y un contexto de herramientas ya ligado al usuario autenticado.
 import type { Card } from './cards.ts';
 import { renderTemporalContext, temporalContext } from './context.ts';
-import { chooseTier, estimateCost, type ModelConfig } from './models.ts';
+import { chooseTier, estimateCostConservative, type ModelConfig } from './models.ts';
 import { SYSTEM_PROMPT } from './prompt.ts';
 import {
   ProviderError,
@@ -25,7 +25,10 @@ export interface CallUsage {
   model: string;
   tier: ModelTier;
   usage: Usage;
-  costUsd: number | null;
+  /** Estimación (conservadora si el modelo no tiene tarifa). Nunca null: así ningún modelo cuenta como gratis. */
+  costUsd: number;
+  /** Primera herramienta que pidió el modelo en esta llamada, o «chat» (para el desglose del consumo). */
+  operation: string;
 }
 
 export interface AgentInput {
@@ -39,7 +42,14 @@ export interface AgentInput {
   onEvent?: (e: AgentEvent) => void;
   signal?: AbortSignal;
   limits?: { maxIterations?: number; maxToolCalls?: number };
+  /** Tope de gasto de ESTA petición (USD). Antes de cada nueva llamada al modelo se comprueba que cabe. */
+  budget?: { maxUsd: number };
+  /** Se espera tras CADA llamada al modelo (para registrar el consumo al momento, no al final). */
+  onCall?: (call: CallUsage) => Promise<void> | void;
 }
+
+/** Cuánto puede crecer la siguiente llamada respecto a la anterior (el prompt acumula resultados de herramientas). */
+const NEXT_CALL_GROWTH = 1.3;
 
 export interface AgentOutput {
   text: string;
@@ -119,6 +129,13 @@ export async function runAgent(input: AgentInput): Promise<AgentOutput> {
 
   for (let iteration = 0; iteration < maxIterations; iteration++) {
     if (input.signal?.aborted) return output('aborted', { code: 'aborted', message: 'Petición cancelada' });
+    if (input.budget && calls.length) {
+      const spent = calls.reduce((t, c) => t + c.costUsd, 0);
+      const next = calls[calls.length - 1]!.costUsd * NEXT_CALL_GROWTH;
+      if (spent + next > input.budget.maxUsd) {
+        return output('limit', { code: 'budget', message: 'Esta petición ha llegado a su tope de gasto. Lo que ya se hizo está guardado; pídeme el resto en otro mensaje.' });
+      }
+    }
     let res;
     try {
       res = await provider.complete(
@@ -135,7 +152,16 @@ export async function runAgent(input: AgentInput): Promise<AgentOutput> {
       const e = err instanceof ProviderError ? err : new ProviderError('network', 'Error del proveedor de IA');
       return output(e.code === 'aborted' ? 'aborted' : 'error', { code: e.code, message: e.message });
     }
-    calls.push({ model: res.model || model, tier, usage: res.usage, costUsd: estimateCost(res.model || model, res.usage) });
+    const firstUse = res.content.find((b): b is Extract<ContentBlock, { type: 'tool_use' }> => b.type === 'tool_use');
+    const call: CallUsage = {
+      model: res.model || model,
+      tier,
+      usage: res.usage,
+      costUsd: estimateCostConservative(res.model || model, res.usage),
+      operation: firstUse?.name ?? 'chat',
+    };
+    calls.push(call);
+    await input.onCall?.(call);
     const assistantMsg: ChatMessage = { role: 'assistant', content: res.content.length ? res.content : [{ type: 'text', text: '…' }] };
     messages.push(assistantMsg);
     newMessages.push(assistantMsg);

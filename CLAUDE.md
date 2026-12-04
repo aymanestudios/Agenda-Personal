@@ -4,9 +4,10 @@ Agenda inteligente + tareas + asistente IA. PWA. Español (es-ES). Filosofía: *
 Ubicación local del autor: `~/TrabajosClase/AgendaPersonal` (Ubuntu, VS Code).
 
 ## Estado (04/12/2026)
-Fase 1.5 cerrada (check y E2E en verde; Supabase real con RLS verificado). **Fase 2 (Kairos AI) en curso**: agente,
-herramientas, Edge Function, UI y migración 3 hechos; BD verificada en Supabase real. Pendiente: `npm run check` en el
-equipo del autor, desplegar la función, prueba real autorizada con Anthropic. Ver `docs/PROGRESS.md` y `docs/AI_TOOLS.md`.
+Fase 1.5 cerrada. **Fase 2 (Kairos AI)**: función desplegada y probada en real con Anthropic (autorizado). Endurecida
+con migración 4 (`ai_gate` atómica, presupuesto global, consumo solo por service_role, acciones inmutables). Pendiente
+en el equipo del autor: `npm run check:all` (incluye `e2e/assistant.spec.ts`), aplicar migración 4 y redesplegar.
+No empezar la Fase 3 hasta cerrar esto. Ver `docs/PROGRESS.md` y `docs/AI_TOOLS.md`.
 No dar por buenos resultados que no se hayan visto. Nada de llamadas de pago sin autorización.
 
 ## Stack

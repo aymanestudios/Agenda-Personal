@@ -337,6 +337,71 @@ describe('asistente · seguridad y límites', () => {
     expect(out.toolsRun.length <= 2).toBe(true);
   });
 
+  it('tope de gasto por petición: no hace otra llamada al modelo si ya no cabe', async () => {
+    const { repo, makeCtx } = setup();
+    const provider = createMockProvider([
+      [toolUse('a', 'create_task', { title: 'Tarea A' })],
+      [toolUse('b', 'create_task', { title: 'Tarea B' })],
+      [toolUse('c', 'create_task', { title: 'Tarea C' })],
+      [say('Hecho')],
+    ]);
+    // Cada llamada simulada cuesta ≈ 0,00019 USD; con 0,0005 caben dos, la tercera ya no.
+    const out = await runAgent({ message: 'hola', history: [], ctx: makeCtx(), provider, config, budget: { maxUsd: 0.0005 } });
+    expect(out.calls).toHaveLength(2);
+    expect(provider.requests).toHaveLength(2);
+    expect(out.stopped).toBe('limit');
+    expect(out.error!.code).toBe('budget');
+    expect(repo.state.tasks).toHaveLength(2); // lo ya hecho se conserva
+  });
+
+  it('sin tope explícito el bucle sigue funcionando con normalidad', async () => {
+    const { makeCtx } = setup();
+    const out = await runAgent({ message: 'hola', history: [], ctx: makeCtx(), provider: createMockProvider([[say('Hola')]]), config, budget: { maxUsd: 0.05 } });
+    expect(out.stopped).toBe('done');
+    expect(out.calls).toHaveLength(1);
+  });
+
+  it('el consumo se anota tras CADA llamada, con la herramienta como operación', async () => {
+    const { makeCtx } = setup();
+    const seen: string[] = [];
+    await runAgent({
+      message: 'apunta una tarea',
+      history: [],
+      ctx: makeCtx(),
+      provider: createMockProvider([[toolUse('a', 'create_task', { title: 'X' })], [say('Listo')]]),
+      config,
+      onCall: (c) => {
+        seen.push(`${c.operation}:${c.costUsd > 0}`);
+      },
+    });
+    expect(seen).toEqual(['create_task:true', 'chat:true']);
+  });
+
+  it('si no se puede anotar el consumo, la petición se detiene (no se gasta a ciegas)', async () => {
+    const { makeCtx } = setup();
+    const provider = createMockProvider([[toolUse('a', 'create_task', { title: 'X' })], [say('Listo')]]);
+    const run = runAgent({
+      message: 'hola',
+      history: [],
+      ctx: makeCtx(),
+      provider,
+      config,
+      onCall: () => {
+        throw new Error('no se pudo registrar');
+      },
+    });
+    await expect(run).rejects.toThrow();
+    expect(provider.requests).toHaveLength(1);
+  });
+
+  it('un modelo sin tarifa se cuenta a tarifa conservadora, nunca como gratis', async () => {
+    const { makeCtx } = setup();
+    const raro = modelConfigFromEnv((k) => (k === 'KAIROS_MODEL_FAST' ? 'modelo-raro' : undefined));
+    const out = await runAgent({ message: 'hola', history: [], ctx: makeCtx(), provider: createMockProvider([[say('Hola')]]), config: raro });
+    expect(out.calls[0]!.model).toBe('modelo-raro');
+    expect(out.calls[0]!.costUsd > 0.001).toBe(true);
+  });
+
   it('una petición cancelada se detiene y no sigue ejecutando herramientas', async () => {
     const { repo, makeCtx } = setup();
     const ac = new AbortController();

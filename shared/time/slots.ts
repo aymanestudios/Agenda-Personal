@@ -50,6 +50,12 @@ export function computeFreeSlots(
   return free.filter((f) => f.end.getTime() - f.start.getTime() >= minMs);
 }
 
+/** Redondea un instante HACIA ARRIBA al siguiente múltiplo de `step` minutos (19:58 → 20:00). Si ya es múltiplo exacto no cambia. */
+export function roundUpToMinutes(d: Date, step = 15): Date {
+  const ms = step * 60000;
+  return new Date(Math.ceil(d.getTime() / ms) * ms);
+}
+
 export function totalMinutes(intervals: Interval[]): number {
   return Math.round(
     mergeIntervals(intervals).reduce((acc, i) => acc + (i.end.getTime() - i.start.getTime()), 0) / 60000,
