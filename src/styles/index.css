@@ -1,0 +1,184 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ---------- Tokens semánticos (cambian con el tema) ---------- */
+:root {
+  --app-bg: #f7f6fc;
+  --app-surface: #ffffff;
+  --app-surface-2: #f1eefa;
+  --app-fg: #242538;
+  --app-muted: #646782;
+  --app-line: #e7e3f4;
+  --app-accent: #6553c7; /* texto/acento con contraste AA sobre claro */
+  --app-ring: #8174e8;
+  --app-shadow: 0 1px 2px rgb(36 37 56 / 0.04), 0 10px 30px -12px rgb(60 50 140 / 0.16);
+  color-scheme: light;
+}
+
+.dark {
+  --app-bg: #1b1d30;
+  --app-surface: #282b40;
+  --app-surface-2: #31354e;
+  --app-fg: #f4f3fa;
+  --app-muted: #a9abc6;
+  --app-line: #393d58;
+  --app-accent: #b3a9f5;
+  --app-ring: #9d92f0;
+  --app-shadow: 0 1px 2px rgb(0 0 0 / 0.25), 0 12px 32px -14px rgb(0 0 0 / 0.55);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--app-bg);
+  --color-surface: var(--app-surface);
+  --color-surface-2: var(--app-surface-2);
+  --color-fg: var(--app-fg);
+  --color-muted: var(--app-muted);
+  --color-line: var(--app-line);
+  --color-accent: var(--app-accent);
+  --shadow-soft: var(--app-shadow);
+}
+
+/* static: emite siempre las variables (las usa también el CSS de FullCalendar). */
+@theme static {
+  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  --color-lavender-50: #f4f1fe;
+  --color-lavender-100: #e7e1fc;
+  --color-lavender-200: #d3caf8;
+  --color-lavender-300: #b3a9f5;
+  --color-lavender-400: #9b8ff0;
+  --color-lavender-500: #8174e8;
+  --color-lavender-600: #6553c7;
+  --color-lavender-700: #5242a8;
+  --color-lavender-900: #2e2566;
+
+  --color-mint-100: #ddf5ee;
+  --color-mint-300: #95dcc9;
+  --color-mint-500: #52c5ab;
+  --color-mint-700: #2a8a74;
+
+  --color-peach-100: #fdeedd;
+  --color-peach-500: #f4b878;
+  --color-peach-700: #a8631f;
+
+  --color-sun-100: #fdf5d9;
+  --color-sun-500: #f6d779;
+
+  --color-coral-100: #fbe3e7;
+  --color-coral-500: #ec7d8d;
+  --color-coral-700: #b23a4e;
+
+  --radius-card: 1.25rem;
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ---------- Base ---------- */
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+    text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-bg font-sans text-fg antialiased;
+    overscroll-behavior-y: none;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--color-lavender-500) 30%, transparent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--app-ring);
+    outline-offset: 2px;
+    border-radius: 0.5rem;
+  }
+  input[type='date'],
+  input[type='time'] {
+    min-height: 2.75rem;
+  }
+}
+
+/* Transición suave al cambiar de tema */
+.theme-transition,
+.theme-transition *,
+.theme-transition *::before,
+.theme-transition *::after {
+  transition:
+    background-color 350ms var(--ease-soft),
+    border-color 350ms var(--ease-soft),
+    color 250ms var(--ease-soft),
+    fill 250ms var(--ease-soft) !important;
+}
+
+/* ---------- Utilidades propias ---------- */
+@utility card {
+  border-radius: var(--radius-card);
+  background: var(--app-surface);
+  border: 1px solid var(--app-line);
+  box-shadow: var(--app-shadow);
+}
+
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Fondos ambientales según la hora del día (no alteran el tema elegido) */
+.ambient-morning {
+  background:
+    radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--color-peach-500) 38%, transparent), transparent 60%),
+    radial-gradient(90% 80% at 0% 100%, color-mix(in srgb, var(--color-sun-500) 30%, transparent), transparent 60%),
+    var(--app-surface);
+}
+.ambient-afternoon {
+  background:
+    radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--color-lavender-400) 34%, transparent), transparent 60%),
+    radial-gradient(90% 80% at 0% 100%, color-mix(in srgb, var(--color-mint-500) 26%, transparent), transparent 60%),
+    var(--app-surface);
+}
+.ambient-night {
+  background:
+    radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, #3d3a8c 55%, transparent), transparent 60%),
+    radial-gradient(90% 80% at 0% 100%, color-mix(in srgb, var(--color-lavender-600) 30%, transparent), transparent 60%),
+    var(--app-surface);
+}
+
+/* Skeleton */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--app-surface-2) 0%,
+    color-mix(in srgb, var(--app-surface-2) 60%, var(--app-surface)) 50%,
+    var(--app-surface-2) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+}
