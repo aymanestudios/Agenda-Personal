@@ -151,3 +151,12 @@ test('el botón flotante no tapa contenido ni el teclado', async ({ page, isMobi
     await expect(page.getByRole('button', { name: 'Nuevo evento' })).toBeVisible();
   }
 });
+
+test('asistente en Modo local: explica que necesita cuenta y no simula respuestas', async ({ page }) => {
+  await page.goto('/asistente');
+  await expect(page.getByRole('heading', { name: /Kairos/ })).toBeVisible();
+  await expect(page.getByText('Necesita una cuenta')).toBeVisible();
+  await expect(page.getByLabel('Escribe a Kairos')).toBeDisabled();
+  // Sin botón flotante encima del campo de texto.
+  await expect(page.getByRole('button', { name: 'Crear', exact: true })).toHaveCount(0);
+});

@@ -6,5 +6,5 @@ export const env = {
   supabaseAnonKey,
   /** Sin credenciales, la app funciona en "Modo local" (localStorage), claramente señalizado. */
   isSupabaseConfigured: supabaseUrl.length > 0 && supabaseAnonKey.length > 0,
-  appVersion: '0.1.5',
+  appVersion: '0.2.0',
 } as const;

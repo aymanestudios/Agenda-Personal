@@ -1,7 +1,7 @@
 {
   "name": "kairos",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.2.0",
   "type": "module",
   "description": "Kairos — agenda inteligente y asistente personal con IA",
   "scripts": {
@@ -15,7 +15,9 @@
     "test:e2e": "playwright test",
     "check": "npm run typecheck && npm run lint && npm run test && npm run build",
     "test:e2e:install": "playwright install chromium",
-    "check:all": "npm run check && npm run test:e2e"
+    "check:all": "npm run check && npm run test:e2e",
+    "fn:sync": "node scripts/sync-shared.mjs",
+    "fn:deploy": "npm run fn:sync && npx supabase functions deploy assistant --no-verify-jwt"
   },
   "dependencies": {
     "@fontsource-variable/plus-jakarta-sans": "^5.2.6",

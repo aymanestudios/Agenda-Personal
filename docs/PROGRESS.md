@@ -1,5 +1,42 @@
 # Progreso
 
+## Fase 2 — Kairos AI (04/12/2026) · en curso
+
+### Bloques
+| Bloque | Estado |
+| --- | --- |
+| 2A Infraestructura (Edge Function, proveedor, límites, contratos, seguridad) | ✅ código · ✅ BD en Supabase real · ⏳ despliegue de la función |
+| 2B Herramientas (consultar, crear, modificar, borrar, confirmaciones, historial, deshacer) | ✅ con tests simulados |
+| 2C Interfaz (pantalla, conversaciones, streaming, esfera, tarjetas, responsive) | ✅ código · ⏳ verificar en tu navegador |
+| 2D Contexto y planificación inicial | ✅ continuidad, contexto temporal, huecos, propuestas · ⏳ resúmenes de conversación largos |
+| 2E Calidad | ⏳ `npm run check` y E2E en tu equipo · ⏳ prueba real autorizada con Anthropic |
+
+### Resultados verificados
+| Prueba | Dónde | Resultado |
+| --- | --- | --- |
+| 88 tests (`shared/` + repositorio local), 32 nuevos del asistente con proveedor simulado | Entorno de Claude (Node + tsx) en UTC, Madrid, Nueva York y Tokio | ✅ 88/88 |
+| Tipos de `shared/` y de la Edge Function | `tsc` 6 estricto (Deno y supabase-js con tipos mínimos) | ✅ |
+| 3 migraciones + `rls_isolation.sql` + `ai_isolation.sql` | PostgreSQL 16 con `auth` emulado | ✅ 20/20 y 12/12 |
+| Migración 3 + `ai_isolation.sql` | **Supabase real** (AgendaPersonal) | ✅ «IA OK · 12 comprobaciones superadas» |
+| `tsc -b`, ESLint, build, Vitest, E2E (18 + 1 nueva) | Tu equipo | ⏳ pendiente |
+| Edge Function desplegada y llamada real a Anthropic | Supabase + Anthropic | ⏳ pendiente de tu clave y autorización |
+| Registro, login y sincronización con tu cuenta | Supabase real | ⏳ pendiente (lo pide el prompt antes de usar la IA con datos reales) |
+
+### Qué cubren los tests simulados
+Crear evento en la zona del usuario · «mejor a las once» modifica el mismo evento conservando la duración · varias
+instrucciones · conflictos → confirmación → aceptar (y aceptar dos veces no duplica) · agenda cambiada → `stale` ·
+borrar siempre confirma · mover fijo confirma · límite de 5 escrituras · caducidad · deshacer creación y modificación ·
+reintento sin duplicar · tarea diaria sin duplicados y deshacer · huecos reales · plan de 3 h repartido en 2 días ·
+falta de huecos · agenda con tarjeta · sin `user_id` en herramientas · argumentos inválidos · inyección en una tarea ·
+bucles · cancelación · proveedor caído · streaming SSE · errores HTTP sin filtrar el cuerpo · caché · costes · contexto en Tokio/NY.
+
+### Pendiente / limitaciones
+- Resumen automático de conversaciones largas (ahora: últimos 12 mensajes).
+- `propose_daily_plan` y reorganización avanzada → Fase 4.
+- Editar una sola ocurrencia de una serie (se cambia la serie entera, con confirmación).
+- La función recarga todas las tareas en cada consulta de tareas (suficiente para uso personal).
+- E2E del chat con red simulada (solo hay E2E del Modo local).
+
 ## Fase 1.5 — Estabilización y preparación para la IA (04/12/2026)
 
 ### Errores corregidos

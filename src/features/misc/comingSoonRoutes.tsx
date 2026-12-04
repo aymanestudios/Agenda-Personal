@@ -1,4 +1,4 @@
-import { BarChart3, CalendarRange, NotebookPen, Sparkles } from 'lucide-react';
+import { BarChart3, CalendarRange, NotebookPen } from 'lucide-react';
 import { ComingSoonPage } from '@/features/placeholder/ComingSoonPage';
 
 export function PlannerPage() {
@@ -15,26 +15,6 @@ export function PlannerPage() {
         'Respeta eventos fijos, sueño, comidas y descansos',
         'Edición manual antes de aplicar',
         'Deshacer el plan aplicado',
-      ]}
-    />
-  );
-}
-
-export function AssistantPage() {
-  return (
-    <ComingSoonPage
-      title="Asistente"
-      phase={2}
-      icon={Sparkles}
-      orb
-      intro="Un asistente que consulta tus datos reales y ejecuta acciones mediante herramientas validadas en el servidor: crear eventos, mover tareas, buscar huecos… La voz llega en la Fase 3."
-      features={[
-        '«¿Qué tengo que hacer hoy?» con tus datos reales',
-        'Varias instrucciones en un mismo mensaje',
-        'Confirmación antes de borrar o reorganizar',
-        'Historial de acciones y deshacer',
-        'Claves de API solo en el servidor',
-        'Control de consumo y límites de gasto',
       ]}
     />
   );

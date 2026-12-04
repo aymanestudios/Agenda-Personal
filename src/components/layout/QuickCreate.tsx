@@ -61,7 +61,8 @@ export function QuickCreate() {
   const typing = useTextInputFocused();
   const scrollingDown = useScrollingDown();
 
-  const hidden = dialogOpen || typing || (!isDesktop && (scrollingDown || pathname.startsWith('/calendario')));
+  // En el asistente el campo de texto ocupa la parte inferior: el botón no aparece.
+  const hidden = dialogOpen || typing || pathname.startsWith('/asistente') || (!isDesktop && (scrollingDown || pathname.startsWith('/calendario')));
 
   useEffect(() => {
     if (hidden) setOpen(false);

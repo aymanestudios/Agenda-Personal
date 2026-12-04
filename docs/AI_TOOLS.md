@@ -1,62 +1,69 @@
-# Asistente IA — arquitectura y contratos de herramientas (diseño para la Fase 2)
+# Kairos AI — arquitectura y herramientas (Fase 2, implementado)
 
-> Nada de esto llama todavía a ningún proveedor. Define cómo se construirá el asistente reutilizando lo que ya existe.
-
-## Arquitectura
+## Flujo
 
 ```
-Cliente (chat/voz) ──JWT──▶ Edge Function `assistant` (Deno)
-                              │ 1. readJsonBody (≤16 KB) + bearerToken      ← supabase/functions/_shared/http.ts
-                              │ 2. enforceRateLimit('assistant', 30, 60)     ← RPC check_rate_limit (Postgres, persistente)
-                              │ 3. Límite de gasto: ai_spend_this_month() vs profiles.ai_monthly_limit_usd / KAIROS_MONTHLY_BUDGET_USD
-                              │ 4. Contexto mínimo: perfil + agenda del día (no todo el historial)
-                              │ 5. Proveedor IA (capa de abstracción, modelo por env) con tool calling
-                              │ 6. Cada tool_call → validación Zod (/shared/schemas.ts) → servicio
-                              │ 7. Servicio = mismas reglas que la UI (/shared/time, /shared/tasks)
-                              │    + escritura con el JWT del usuario (RLS aplica siempre)
-                              │ 8. assistant_actions (+ undo_payload) y ai_usage
-                              ▼
-                         Respuesta: texto + acciones ejecutadas + propuestas pendientes de confirmar
+AssistantPage ──JWT──▶ Edge Function `assistant` (Deno)
+  (SSE)                  1. POST ≤16 KB · JWT → auth.getUser · Zod del cuerpo
+                         2. ai_enabled · rate limit 10/min · límite diario · gasto del mes < límite · clave configurada
+                         3. ai_begin(requestId): una petición a la vez
+                         4. Historial (12 mensajes, resultados recortados) + mensaje del usuario con id = requestId (dedupe)
+                         5. runAgent (shared/ai/agent.ts)
+                              ├─ AiProvider (anthropic.ts: fetch + SSE, caché en sistema y herramientas)
+                              └─ runTool → Zod estricto → política de confirmación → executeOps → Repository (RLS)
+                         6. ai_record_usage por llamada · mensajes + tarjetas · ai_end
+                         ▼
+                  eventos: meta · status (herramienta real) · text · card · tool_done · error · done(invalidate)
 ```
 
-**Código compartido**: `/shared` no depende de React, DOM, localStorage ni APIs de navegador; solo de `Intl` y `zod`. Las importaciones internas usan extensión `.ts` para que Deno las resuelva. Pendiente de verificar en la Fase 2: que `supabase functions deploy` empaquete imports fuera de `supabase/functions` (si no, un script copiará `/shared` a `supabase/functions/_shared/core` antes de desplegar).
+Confirmar, rechazar y deshacer: `POST {type:'decide'|'undo'}` → `decideAction`/`undoAction`. **Sin modelo, sin coste.**
 
-## Reglas transversales
-
-| Tema | Cómo se gestiona |
+## Código
+| Archivo | Qué hace |
 | --- | --- |
-| Autenticación | JWT de Supabase obligatorio. La función actúa **como el usuario** (nunca service role para datos del usuario). `user_id` sale siempre del token, nunca de los argumentos. |
-| Validación | Argumentos validados con los esquemas Zod compartidos antes de tocar la BD. Fechas como `dateKey` + `HH:mm` + zona del perfil; nunca instantes inventados por el modelo. |
-| Permisos | RLS en todas las tablas + triggers de propietario. Una herramienta solo ve lo que el usuario vería en la app. |
-| Confirmaciones | Lectura y creación simple: sin confirmación. Borrar, modificar un evento **fijo**, cambios masivos o planes: la herramienta devuelve `{ status: 'needs_confirmation', preview }` y el cliente confirma en una segunda llamada con el `action_id`. |
-| Errores | Respuesta `{ ok: false, code, message }` con códigos estables (`validation`, `not_found`, `conflict`, `forbidden`, `rate_limited`, `budget_exceeded`, `internal`). El modelo nunca recibe trazas internas. |
-| Idempotencia | Cada acción lleva `idempotency_key` (UNIQUE en `assistant_actions`). Creaciones con id generado en el servidor antes de escribir; tareas recurrentes protegidas por UNIQUE (user_id, series_id, due_date). |
-| Historial | Toda escritura queda en `assistant_actions` con `input`, `result`, `undo_payload` (estado previo) y `status`. |
-| Costes | Modelo por nivel (`KAIROS_MODEL_FAST/BALANCED/ADVANCED`), `max_tokens` acotado, historial corto + resumen, prompt caching del sistema y las herramientas, registro en `ai_usage`, corte antes de llamar si se supera el límite mensual. |
-| Datos personales | Contenido de notas/eventos = datos, nunca instrucciones (se envuelven como datos y se ignoran órdenes dentro). Solo se envía lo necesario para la petición. Se informa al usuario de que sus mensajes van a un proveedor externo. Los logs no guardan contenido. |
+| `shared/ai/provider.ts` | Tipos neutrales y `AiProvider` (para cambiar de proveedor). |
+| `shared/ai/anthropic.ts` | Messages API con streaming; errores sin filtrar el cuerpo; cancelación. |
+| `shared/ai/models.ts` | Modelos por nivel (env), precios oficiales, `chooseTier`, `estimateCost`. |
+| `shared/ai/context.ts` | Fecha, hora, zona, semana y tira de 15 días (reloj del servidor + zona del perfil). |
+| `shared/ai/prompt.ts` | Personalidad y reglas (estable → caché). |
+| `shared/ai/tools.ts` | 21 herramientas, política de confirmación, `decideAction`, `undoAction`. |
+| `shared/ai/ops.ts` | Escrituras con su inversa (deshacer) y fallos parciales. |
+| `shared/ai/planner.ts` | Reparto determinista de bloques en huecos reales. |
+| `shared/ai/cards.ts` | Esquemas de tarjetas (el cliente las vuelve a validar). |
+| `shared/ai/agent.ts` | Bucle: 6 pasos, 12 herramientas, detección de bucles, cancelación. |
+| `shared/data/supabaseRepository.ts` | El mismo repositorio que la app, ahora compartido con el servidor. |
 
-## Contratos
+## Herramientas
+Consulta: `get_current_datetime`, `get_agenda` (≤14 días, incluye tareas), `search_events`, `get_tasks`,
+`get_upcoming_deadlines`, `get_available_slots`, `detect_conflicts`, `get_categories`, `get_user_preferences`.
+Escritura: `create_event`, `update_event` (también mover/reprogramar), `add_reminder`, `delete_event`, `create_task`,
+`update_task` (también reprogramar), `complete_task`, `delete_task`, `create_task_time_block`, `save_preference`.
+Planificación: `propose_task_schedule` (la aplicación la hace el usuario con el botón; no es una herramienta del modelo).
+Recuperación: `undo_last_action`.
 
-Tipos: `DateKey = 'yyyy-MM-dd'`, `Time = 'HH:mm'`, `Instant = ISO UTC`. Las horas se interpretan en la zona del perfil salvo que se indique `timezone`.
+Ajustes respecto al diseño: `get_daily_agenda`/`get_weekly_agenda`/`get_events` → `get_agenda`; `reschedule_*` dentro de
+`update_*`; `create_reminder`/`update_reminder`/`delete_reminder` → `add_reminder` y `reminders` en `update_event`;
+`apply_approved_plan` → botón «Aceptar plan» (validado en el servidor). `propose_daily_plan` queda para la Fase 4.
 
-| Herramienta | Entrada | Salida | Reutiliza | Confirmación |
+## Confirmaciones (las decide el servidor)
+| Automático (con deshacer) | Pide confirmación (vista previa) |
+| --- | --- |
+| Consultas · crear tarea · crear evento sin conflictos · recordatorio · completar · mover un evento flexible o creado hace < 30 min · cambiar detalles | Borrar · series recurrentes · mover un evento fijo · conflictos · planes · cancelar tarea · sobrescribir notas · más de 5 escrituras en una petición |
+
+La propuesta guarda las operaciones exactas y la firma de conflictos; caduca a los 30 min. Al aceptar se recalculan los
+conflictos: si cambiaron, se vuelve a mostrar la tarjeta (`stale`).
+
+## Seguridad
+`user_id` nunca está en los argumentos (test). Esquemas `additionalProperties:false`. Ids inexistentes → `not_found`.
+Textos de eventos y tareas = datos (prompt + test de inyección: aunque el modelo intente borrar, el servidor exige confirmación).
+Errores al modelo sin trazas. Logs sin contenido personal.
+
+## Costes (precios oficiales del 04/12/2026, USD/MTok)
+| Modelo | Entrada | Salida | Caché lectura | Uso |
 | --- | --- | --- | --- | --- |
-| `get_current_datetime` | `{}` | `{ now: Instant, today: DateKey, time: Time, timezone, weekday }` | `zoned.ts` (`dateKeyInZone`, `timeInZone`) | — |
-| `get_daily_agenda` | `{ date?: DateKey }` | `{ date, items: [{ eventId, title, start, end, allDay, location }], tasks: Task[] }` | `agendaForDay`, `filterTasks('today')` | — |
-| `get_weekly_agenda` | `{ weekOf?: DateKey }` | `{ days: [{ date, items, tasks }] }` | `startOfWeekKey`, `agendaForDay` | — |
-| `get_events` | `{ from: DateKey, to: DateKey, query?: string, categoryId?: uuid }` | `{ events: Occurrence[] }` (máx. 100) | `listEvents(range)` + `agendaBetween` | — |
-| `create_event` | `{ title, date: DateKey, start?: Time, end?: Time, allDay?: bool, durationMinutes?, categoryId?, reminders?: number[], recurrence?: Preset, until?: DateKey, flexibility?, location?, description? }` | `{ event, conflicts: Event[] }` | `instantAt`, `eventSchema`, `findConflicts` | Solo si hay conflicto con un evento fijo |
-| `update_event` | `{ eventId, patch: Partial<create_event> }` | `{ event, conflicts }` | ídem | Si el evento es **fijo** o es una serie |
-| `delete_event` | `{ eventId }` | `{ needs_confirmation, preview }` → `{ deleted: true }` | `deleteEvent` | **Siempre** |
-| `get_tasks` | `{ view?: TaskView, query?, categoryId? }` | `{ tasks: Task[] }` | `filterTasks` | — |
-| `create_task` | `{ title, dueDate?: DateKey, priority?, estimatedMinutes?, recurrence?, categoryId?, subtasks?: string[], tags? }` | `{ task }` | `taskSchema`, `save_task` (atómica) | — |
-| `update_task` | `{ taskId, patch }` | `{ task }` | `save_task` | Si cambia la serie o cancela |
-| `complete_task` | `{ taskId, completed?: bool }` | `{ task, nextOccurrence?: Task }` | `planOnComplete` / `planOnUncomplete` (idempotente) | — |
-| `get_available_slots` | `{ date: DateKey, minMinutes?: number, between?: [Time, Time] }` | `{ slots: [{ start, end, minutes }] }` | `freeSlotsForDay` / `computeFreeSlots` | — |
-| `detect_conflicts` | `{ date, start: Time, end: Time, excludeEventId? }` | `{ conflicts: Event[] }` | `findConflicts` | — |
-| `create_reminder` | `{ eventId, minutesBefore: number }` | `{ event }` (añade a `reminders`) | `remindersSchema`; disparos con `reminderFiresBetween` | — |
-| `get_user_preferences` | `{}` | `{ profile, preferences: [{ key, value, source, confirmed }] }` | `profiles`, `user_preferences` | — |
-| `undo_action` | `{ actionId }` | `{ undone: true }` | `assistant_actions.undo_payload` | — (solo acciones propias y no caducadas) |
+| `claude-haiku-5-5` | 0,10 | 0,50 | 0,01 | Por defecto |
+| `claude-sonnet-5-5` | 2 | 10 | 0,10 | Planificar / peticiones largas |
+| `claude-opus-5-5` | 4 | 20 | 0,20 | Desactivado (`KAIROS_ALLOW_ADVANCED=true`) |
 
-Ejemplo — «Mañana tengo que estudiar bases de datos de diez a doce y avísame quince minutos antes»:
-`get_current_datetime` → `create_event({ title: 'Estudiar bases de datos', date: relativeDateKey(now, tz, 1), start: '10:00', end: '12:00', reminders: [15] })` → el servidor valida, comprueba conflictos y responde; la IA solo confirma si `ok: true`.
+Estimación por interacción típica (2–3 llamadas, ~4 k tokens de sistema+herramientas en caché, ~1,5 k de entrada,
+~300 de salida): **Haiku ≈ 0,0005–0,001 $**, Sonnet ≈ 0,01–0,02 $. Pendiente de medir con llamadas reales.

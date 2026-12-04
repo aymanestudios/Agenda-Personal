@@ -11,7 +11,7 @@ const TasksPage = lazy(() => import('@/features/tasks/TasksPage').then((m) => ({
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const AuthPage = lazy(() => import('@/features/auth/AuthPage').then((m) => ({ default: m.AuthPage })));
 const PlannerPage = lazy(() => import('@/features/misc/comingSoonRoutes').then((m) => ({ default: m.PlannerPage })));
-const AssistantPage = lazy(() => import('@/features/misc/comingSoonRoutes').then((m) => ({ default: m.AssistantPage })));
+const AssistantPage = lazy(() => import('@/features/assistant/AssistantPage'));
 const NotesPage = lazy(() => import('@/features/misc/comingSoonRoutes').then((m) => ({ default: m.NotesPage })));
 const StatsPage = lazy(() => import('@/features/misc/comingSoonRoutes').then((m) => ({ default: m.StatsPage })));
 

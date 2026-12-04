@@ -14,6 +14,7 @@ import { defaultProfile } from '@shared/constants';
 import { environmentTimeZone } from '@shared/time/zoned';
 import { profilePatchSchema, firstError } from '@shared/schemas';
 import { DeleteAccountCard, LocalImportCard } from './AccountCards';
+import { AiSettingsCard } from './AiSettingsCard';
 import { env } from '@/config/env';
 import { cn } from '@/lib/utils/cn';
 import type { Profile } from '@shared/types';
@@ -249,17 +250,11 @@ export function SettingsPage() {
           )}
         </Card>
 
-        <Card>
-          <CardTitle>Consumo de IA</CardTitle>
-          <p className="text-sm text-muted">
-            El asistente llega en la Fase 2. Aquí verás peticiones, tokens, coste estimado, modelo usado y límites de gasto.
-            Ahora mismo Kairos no hace ninguna llamada a IA.
-          </p>
-        </Card>
+        <AiSettingsCard />
 
         {mode === 'supabase' && <DeleteAccountCard />}
 
-        <p className="text-center text-xs text-muted">Kairos v{env.appVersion} · Fase 1.5</p>
+        <p className="text-center text-xs text-muted">Kairos v{env.appVersion} · Fase 2</p>
       </div>
     </div>
   );

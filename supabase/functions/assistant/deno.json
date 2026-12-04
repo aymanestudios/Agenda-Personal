@@ -1,0 +1,7 @@
+{
+  "imports": {
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2",
+    "zod": "npm:zod@3.25.76",
+    "zod/v4": "npm:zod@3.25.76/v4"
+  }
+}

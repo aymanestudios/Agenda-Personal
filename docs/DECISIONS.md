@@ -22,3 +22,13 @@
 18. **Borrado de cuenta por RPC** (`auth.uid()`), sin Edge Function ni service role en el cliente.
 19. **Repositorio Supabase y supabase-js cargados bajo demanda**: el Modo local no los descarga.
 20. **E2E móviles con Chromium (Pixel 7)**: WebKit en Linux exige dependencias del sistema; Safari/iOS se prueba en un iPhone real.
+
+## Fase 2
+21. **Proveedor de IA con `fetch` + SSE, sin SDK**: menos dependencias, funciona igual en Deno y en Node, y se prueba con `fetch` simulado. La interfaz `AiProvider` (`shared/ai/provider.ts`) permite cambiar de proveedor sin tocar herramientas ni UI.
+22. **El agente vive en `shared/ai`** (puro, con tests) y la Edge Function solo lo conecta con Supabase y Anthropic. `scripts/sync-shared.mjs` copia `/shared` a la función antes de desplegar.
+23. **La función actúa como el usuario** (JWT + anon key): RLS en cada consulta. El consumo se registra con una RPC `SECURITY DEFINER` que toma el usuario de `auth.uid()`. Nunca service role.
+24. **Confirmaciones decididas por el servidor**, no por el modelo: borrar, series, eventos fijos antiguos, conflictos, planes y más de 5 escrituras por petición. Se confirman con el `actionId` sin llamar al modelo (coste 0) y se recalculan los conflictos al aceptar.
+25. **Ids deterministas por petición** (`uuidFromKey`): reintentar no duplica.
+26. **Haiku 5.5 por defecto**, Sonnet 5.5 solo para planificar o peticiones largas; Opus desactivado salvo `KAIROS_ALLOW_ADVANCED`. Prompt de sistema + herramientas en caché.
+27. **La IA no calcula huecos ni fechas**: el servidor le da una tira de 15 días y herramientas deterministas (`planBlocks`, `freeSlotsForDay`).
+28. **Tarjetas como datos validados (Zod)**, nunca HTML generado por el modelo.

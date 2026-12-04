@@ -36,6 +36,17 @@ Verificación: `supabase/tests/rls_isolation.sql` (pegar en el SQL Editor; hace 
 ## Índices de rango
 `events (user_id, starts_at)`, `(user_id, ends_at)`, series `(user_id, recurrence_until) WHERE recurrence_rule IS NOT NULL`, `tasks (user_id, series_id)`.
 
+## Fase 2 (`20261205000000_phase2_ai.sql`)
+| Objeto | Uso |
+| --- | --- |
+| `ai_usage` + `cache_write_tokens`, `operation`, `request_id` | Consumo por llamada (no negativos). |
+| `ai_record_usage(...)` DEFINER | La Edge Function registra consumo; el usuario sale de `auth.uid()`. |
+| `ai_usage_summary()` / `ai_requests_today()` INVOKER | Panel de Ajustes y límite diario. |
+| `ai_inflight` + `ai_begin/ai_end` | Una petición de IA a la vez por usuario (caduca a los 120 s). |
+| `assistant_actions` + `preview`, `conflict_signature`, `expires_at`, políticas insert/update propias | Propuestas, acciones aplicadas y deshacer. |
+| `conversation_messages.cards` | Tarjetas validadas de cada respuesta. |
+Prueba: `supabase/tests/ai_isolation.sql` (12 comprobaciones).
+
 ## Pendiente
 - `supabase gen types` cuando haya proyecto enlazado (los tipos de filas siguen escritos a mano).
 - Editar una sola ocurrencia de una serie (`event_recurrences`).

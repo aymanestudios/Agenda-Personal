@@ -1,6 +1,6 @@
 # Kairos
 
-**Tu tiempo, tu vida, a tu manera.** Agenda personal, calendario inteligente, gestor de tareas y (próximamente) asistente con IA por voz y texto. PWA instalable en iOS, Android y escritorio.
+**Tu tiempo, tu vida, a tu manera.** Agenda personal, calendario inteligente, gestor de tareas y asistente con IA por texto (la voz llega en la Fase 3). PWA instalable en iOS, Android y escritorio.
 
 ## Empezar
 
@@ -35,6 +35,27 @@ Abre http://localhost:5173. Sin configurar nada, Kairos arranca en **Modo local*
 > La anon key es pública por diseño: la seguridad la imponen las políticas RLS. **Nunca** pongas la `service_role` key en `.env.local` ni en el repositorio.
 > Para volver al Modo local basta con vaciar las dos variables.
 
+## Activar Kairos AI (Fase 2)
+
+El asistente vive en una Edge Function de Supabase (`supabase/functions/assistant`). La clave de Anthropic **solo** está ahí.
+
+1. **SQL Editor**: ejecuta `supabase/migrations/20261205000000_phase2_ai.sql` y después `supabase/tests/ai_isolation.sql`
+   (debe salir `IA OK · 12 comprobaciones superadas`).
+2. **Clave de Anthropic**: https://console.anthropic.com → *API keys* → *Create key*. En *Billing* añade saldo y pon un
+   **límite de gasto** (recomendado 5 $/mes). Los créditos de Claude Code son otra cosa: no sirven aquí.
+3. **Desplegar** (una vez, desde la carpeta del proyecto):
+   ```bash
+   npx supabase login
+   npx supabase link --project-ref TU_REF          # el id que sale en la URL del proyecto
+   npx supabase secrets set ANTHROPIC_API_KEY=sk-ant-...
+   npm run fn:deploy
+   ```
+   Opcional: `KAIROS_MONTHLY_BUDGET_USD` (5), `KAIROS_DAILY_REQUESTS` (150), `KAIROS_REQUESTS_PER_MINUTE` (10),
+   `KAIROS_MODEL_FAST/BALANCED/ADVANCED`, `KAIROS_ALLOWED_ORIGINS` (tu dominio de producción, separado por comas).
+4. En la app: **Ajustes → Kairos AI → Activar** y, si quieres, fija tu límite mensual.
+
+Sin la clave o sin desplegar, la agenda funciona igual y el asistente muestra un aviso claro.
+
 ## Scripts
 
 | Comando | Qué hace |
@@ -48,6 +69,7 @@ Abre http://localhost:5173. Sin configurar nada, Kairos arranca en **Modo local*
 | `npm run test:e2e` | Tests E2E (Playwright; la primera vez: `npm run test:e2e:install`) |
 | `npm run check` | Tipos + lint + tests + build |
 | `npm run check:all` | `check` + E2E |
+| `npm run fn:deploy` | Copia `/shared` a la Edge Function y la despliega |
 
 ## Despliegue (Render, sitio estático)
 
